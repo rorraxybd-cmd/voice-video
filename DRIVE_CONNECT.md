@@ -1,7 +1,7 @@
 Google Drive কানেক্ট কোড (নতুন ইমেইল বা সেশনে ব্যবহারের জন্য)
 
 অন্য কোনো জিমেইল অ্যাকাউন্ট বা নতুন Google Colab সেশনে কাজ শুরু করলে প্রথম সেলে নিচের কোডটি কপি-পেস্ট করে রান করুন:
-
+```javascript
 from google.colab import drive
 drive.mount('/content/drive')
 
