@@ -1,0 +1,251 @@
+# ... existing code ...
+# 2K High-Resolution 9:16 Reels Standard (1440 x 2560)
+TARGET_WIDTH = 1440
+TARGET_HEIGHT = 2560
+WEBP_QUALITY = 92
+
+# 9:16 Reels Video Standard (1080 x 1920, Crisp High-Resolution 30fps, Optimized MP4)
+VIDEO_TARGET_WIDTH = 1080
+VIDEO_TARGET_HEIGHT = 1920
+VIDEO_FPS = 30
+VIDEO_CRF = 20
+
+SUPPORTED_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tiff"}
+SUPPORTED_VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi"}
+# ... existing code ...
+def build_video_seo_args(title: str, description: str, keywords: str, category_label: str) -> list:
+    """MP4/Reels ভিডিও ফাইলের ভেতরে rorraxy ব্র্যান্ড ও ক্যাটাগরির পূর্ণাঙ্গ SEO মেটাডেটা যুক্ত করে"""
+    return [
+        "-metadata", f"title={title}",
+        "-metadata", f"artist=rorraxy",
+        "-metadata", f"author=rorraxy",
+        "-metadata", f"album=rorraxy {category_label.title()} Reels",
+        "-metadata", f"album_artist=rorraxy",
+        "-metadata", f"comment={description} | Brand: rorraxy | Keywords: {keywords}",
+        "-metadata", f"description={description}",
+        "-metadata", f"synopsis={keywords}",
+        "-metadata", f"genre={category_label.title()}",
+        "-metadata", f"copyright=Copyright rorraxy",
+    ]
+
+
+def get_video_dimensions(src_video: Path) -> tuple:
+    """ffprobe ব্যবহার করে ইনপুট ভিডিওর আসল প্রস্থ ও উচ্চতা (width, height) বের করে"""
+    if shutil.which("ffprobe") is None:
+        return (0, 0)
+    try:
+        cmd = [
+            "ffprobe", "-v", "error",
+            "-select_streams", "v:0",
+            "-show_entries", "stream=width,height",
+            "-of", "csv=p=0:s=x",
+            str(src_video),
+        ]
+        out = subprocess.check_output(cmd, text=True).strip()
+        w_str, h_str = out.split("x")[:2]
+        return (int(w_str), int(h_str))
+    except Exception:
+        return (0, 0)
+
+
+def convert_to_hq_reels_video_9_16(
+    src_video: Path,
+    dst_video: Path,
+    seo_title: str,
+    alt_text: str,
+    seo_keywords: str,
+    category_label: str = "WATCHES",
+) -> bool:
+    """
+    ভিডিওকে প্রফেশনাল 9:16 রিলস রেজোলিউশনে (1080x1920) শার্প ও হাই-কোয়ালিটি রাখে,
+    অপ্রয়োজনীয় ফাইল সাইজ কমায় এবং rorraxy SEO মেটাডেটাসহ Web-ready MP4 তৈরি করে।
+    আগে থেকেই 9:16 হলে কোনো ব্লার বর্ডার ছাড়া সরাসরি 1080x1920 রিলস স্ট্যান্ডার্ডে অপ্টিমাইজ করে।
+    """
+    if not has_ffmpeg():
+        raise RuntimeError("ffmpeg পাওয়া যায়নি। ভিডিও অপ্টিমাইজ করার জন্য ffmpeg প্রয়োজন।")
+
+    src_w, src_h = get_video_dimensions(src_video)
+    is_already_9_16 = False
+    if src_w > 0 and src_h > 0:
+        ratio = src_w / src_h
+        is_already_9_16 = abs(ratio - (VIDEO_TARGET_WIDTH / VIDEO_TARGET_HEIGHT)) <= 0.04
+
+    if is_already_9_16:
+        # আগে থেকেই 9:16 হলে কোনো ব্লার বা ক্রপ বর্ডার ছাড়া সরাসরি হাই-রেজোলিউশন 1080x1920 রিলস অপ্টিমাইজেশন
+        filter_complex = (
+            f"[0:v]scale={VIDEO_TARGET_WIDTH}:{VIDEO_TARGET_HEIGHT}:flags=lanczos,"
+            f"unsharp=3:3:0.4:3:3:0.0,format=yuv420p[vout]"
+        )
+    else:
+        # 2:3, 3:2, 1:1 বা অন্যান্য অনুপাতের ভিডিওকে কোনো অংশ না কেটে স্মুথ ডার্ক ব্লার 9:16 ফ্রেমে উপস্থাপন
+        filter_complex = (
+            f"[0:v]scale={VIDEO_TARGET_WIDTH}:{VIDEO_TARGET_HEIGHT}:force_original_aspect_ratio=decrease:flags=lanczos,"
+            f"unsharp=3:3:0.4:3:3:0.0[fg];"
+            f"[0:v]scale={VIDEO_TARGET_WIDTH}:{VIDEO_TARGET_HEIGHT}:force_original_aspect_ratio=increase:flags=bilinear,"
+            f"crop={VIDEO_TARGET_WIDTH}:{VIDEO_TARGET_HEIGHT},boxblur=26:12,eq=brightness=-0.14:saturation=0.82[bg];"
+            f"[bg][fg]overlay=(W-w)/2:(H-h)/2:shortest=1,format=yuv420p[vout]"
+        )
+
+    seo_args = build_video_seo_args(seo_title, alt_text, seo_keywords, category_label)
+    cmd = [
+        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+        "-i", str(src_video),
+        "-filter_complex", filter_complex,
+        "-map", "[vout]",
+        "-map", "0:a?",
+        "-c:v", "libx264",
+        "-preset", "medium",
+        "-crf", str(VIDEO_CRF),
+        "-r", str(VIDEO_FPS),
+        "-c:a", "aac",
+        "-b:a", "160k",
+        "-movflags", "+faststart",
+        *seo_args,
+        str(dst_video),
+    ]
+
+    try:
+        subprocess.run(cmd, check=True)
+        return True
+    except subprocess.CalledProcessError:
+        fallback_cmd = [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-i", str(src_video),
+            "-filter_complex", filter_complex,
+            "-map", "[vout]",
+            "-an",
+            "-c:v", "libx264",
+            "-preset", "medium",
+            "-crf", str(VIDEO_CRF),
+            "-r", str(VIDEO_FPS),
+            "-movflags", "+faststart",
+            *seo_args,
+            str(dst_video),
+        ]
+        subprocess.run(fallback_cmd, check=True)
+        return True
+
+
+def run_rorraxy_reels_pipeline(input_dir: str = "input_videos", output_dir: str = "rorraxy_video_output"):
+    print("=" * 60)
+    print("  rorraxy - Professional 9:16 Reels Video & Brand SEO Studio")
+    print("=" * 60)
+    for k, v in CATEGORIES_SEO.items():
+        print(f"  [{k:>2}] {v[1]}")
+    print("=" * 60)
+
+    cat_choice = input("ক্যাটাগরি নম্বর দিন (1-12): ").strip()
+    if cat_choice not in CATEGORIES_SEO:
+        print("[!] ভুল নম্বর দিয়েছেন। ডিফল্ট হিসেবে '1' (WATCHES) নেওয়া হলো।")
+        cat_choice = "1"
+
+    cat_key, cat_title, seo_slug, seo_keywords = CATEGORIES_SEO[cat_choice]
+    print(f"\nনির্বাচিত ক্যাটাগরি: {cat_title} | ফিক্সড রিলস ভিডিও: 9:16 (1080x1920 Full HD, 30fps, H.264/AAC)")
+
+    # Google Colab পরিবেশ চেক করা (থাকলে সরাসরি ব্রাউজার থেকে আপলোড ও অটো-ডাউনলোড হবে)
+    in_colab = False
+    try:
+        import google.colab  # noqa: F401
+        from google.colab import files as colab_files
+        in_colab = True
+    except ImportError:
+        in_colab = False
+
+    in_path = Path(input_dir)
+    out_path = Path(output_dir)
+
+    # আগের পুরোনো ফাইল পরিষ্কার করে নতুন ভিডিও ব্যাচের জন্য প্রস্তুত করা
+    if in_path.exists():
+        for old_f in in_path.iterdir():
+            if old_f.is_file():
+                old_f.unlink()
+    in_path.mkdir(parents=True, exist_ok=True)
+    out_path.mkdir(parents=True, exist_ok=True)
+
+    if in_colab:
+        print("\n[Colab Mode] আপনার রিলস ভিডিও ফাইলগুলো আপলোড করুন (MP4, MOV, WEBM, MKV):")
+        uploaded = colab_files.upload()
+        if not uploaded:
+            print("[!] কোনো ভিডিও ফাইল আপলোড করা হয়নি।")
+            return
+        skipped_non_videos = 0
+        for fname, content in uploaded.items():
+            ext = Path(fname).suffix.lower()
+            if ext in SUPPORTED_VIDEO_EXTS:
+                (in_path / fname).write_bytes(content)
+            else:
+                skipped_non_videos += 1
+                print(f"  [!] '{fname}' ভিডিও ফাইল নয়, তাই বাদ দেওয়া হয়েছে।")
+        if skipped_non_videos and not any(in_path.iterdir()):
+            print("[!] শুধুমাত্র ভিডিও ফাইল আপলোড করুন।")
+            return
+
+    video_files = sorted([f for f in in_path.iterdir() if f.is_file() and f.suffix.lower() in SUPPORTED_VIDEO_EXTS])
+
+    if not video_files:
+        print(f"\n[!] '{input_dir}' ফোল্ডারে কোনো ভিডিও ফাইল পাওয়া যায়নি! ভিডিও রেখে আবার রান করুন।")
+        return
+
+    zip_path = out_path / f"rorraxy-{cat_key}-9x16-reels-seo.zip"
+    csv_path = out_path / f"rorraxy-{cat_key}-video-seo-data.csv"
+
+    processed_files = []
+    csv_rows = [["File Name", "Brand", "Category", "Resolution", "FPS", "Format", "SEO Title", "Alt / Description", "Search Keywords"]]
+
+    print(f"\nমোট {len(video_files)}টি ভিডিও প্রফেশনাল কোয়ালিটিতে অপ্টিমাইজ হচ্ছে... অনুগ্রহ করে অপেক্ষা করুন...")
+    for idx, fpath in enumerate(video_files, start=1):
+        try:
+            out_name = f"{seo_slug}-reel-{idx:02d}.mp4"
+            out_file = out_path / out_name
+
+            seo_title = f"rorraxy {cat_title.title()} Reels Video #{idx:02d}"
+            alt_text = f"rorraxy {cat_title.lower()} 9:16 high resolution vertical reels video showcase"
+
+            convert_to_hq_reels_video_9_16(
+                fpath,
+                out_file,
+                seo_title=seo_title,
+                alt_text=alt_text,
+                seo_keywords=seo_keywords,
+                category_label=cat_title,
+            )
+
+            orig_mb = fpath.stat().st_size / (1024 * 1024)
+            opt_mb = out_file.stat().st_size / (1024 * 1024)
+
+            processed_files.append(out_file)
+            csv_rows.append([
+                out_name, "rorraxy", cat_key, f"{VIDEO_TARGET_WIDTH}x{VIDEO_TARGET_HEIGHT}",
+                str(VIDEO_FPS), "MP4", seo_title, alt_text, seo_keywords
+            ])
+            print(f"  [✓] ({idx}/{len(video_files)}) {fpath.name} -> {out_name} ({orig_mb:.2f} MB -> {opt_mb:.2f} MB)")
+
+        except Exception as e:
+            print(f"  [✗] {fpath.name} স্কিপ করা হয়েছে (কারণ: {e})")
+
+    if not processed_files:
+        print("[!] কোনো ভিডিও সফলভাবে অপ্টিমাইজ করা যায়নি।")
+        return
+
+    with open(csv_path, mode="w", newline="", encoding="utf-8") as cf:
+        writer = csv.writer(cf)
+        writer.writerows(csv_rows)
+
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+        for pf in processed_files:
+            zf.write(pf, arcname=pf.name)
+        zf.write(csv_path, arcname=csv_path.name)
+
+    zip_mb = zip_path.stat().st_size / (1024 * 1024)
+    print("\n" + "=" * 60)
+    print(f"সম্পন্ন! মোট {len(processed_files)}টি ৯:১৬ রিলস ভিডিও তৈরি হয়েছে (ZIP: {zip_mb:.2f} MB)।")
+    print(f"ZIP ফাইল লোকেশন: {zip_path.resolve()}")
+    print("=" * 60)
+
+    if in_colab:
+        print("অটোমেটিক ZIP ডাউনলোড শুরু হচ্ছে...")
+        colab_files.download(str(zip_path))
+
+
+if __name__ == "__main__":
+    run_rorraxy_reels_pipeline()
