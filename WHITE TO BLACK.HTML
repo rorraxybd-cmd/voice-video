@@ -1,0 +1,291 @@
+import os
+import csv
+import zipfile
+from pathlib import Path
+from PIL import Image, ImageFilter, ImageOps, ImageEnhance
+
+# ==============================================================================
+# rorraxy - High-Resolution 9:16 Reels WebP & Brand SEO Batch Processor
+# ==============================================================================
+
+CATEGORIES_SEO = {
+    "1":  ("watches", "WATCHES", "rorraxy-watches-luxury-timepiece", "rorraxy, watches, luxury watch, handcrafted timepiece, rorraxy retail"),
+    "2":  ("jewelry", "JEWELRY", "rorraxy-jewelry-handcrafted-luxury", "rorraxy, jewelry, luxury jewelry, handcrafted ornaments, rorraxy retail"),
+    "3":  ("bracelets", "BRACELETS", "rorraxy-bracelets-artisan-fashion", "rorraxy, bracelets, artisan bracelet, wristwear, rorraxy retail"),
+    "4":  ("clocks", "CLOCKS", "rorraxy-clocks-wall-desk-decor", "rorraxy, clocks, luxury wall clock, desk clock, rorraxy retail"),
+    "5":  ("lamps-lighting", "LAMPS & LIGHTING", "rorraxy-lamps-lighting-ambient-decor", "rorraxy, lamps and lighting, ambient home light, decor lamp, rorraxy retail"),
+    "6":  ("wall-art-decor", "WALL ART & DECOR", "rorraxy-wall-art-decor-home-luxury", "rorraxy, wall art and decor, home wall decor, luxury art, rorraxy retail"),
+    "7":  ("luxury-gifts", "LUXURY GIFTS", "rorraxy-luxury-gifts-exclusive-collection", "rorraxy, luxury gifts, exclusive gift boxA, premium gifts, rorraxy retail"),
+    "8":  ("accessories", "ACCESSORIES", "rorraxy-accessories-lifestyle-essentials", "rorraxy, accessories, fashion accessories, lifestyle essentials, rorraxy retail"),
+    "9":  ("cloth", "CLOTH", "rorraxy-cloth-apparel-fashion-wear", "rorraxy, cloth, luxury apparel, fashion wear, rorraxy retail"),
+    "10": ("sports", "SPORTS", "rorraxy-sports-gear-active-lifestyle", "rorraxy, sports, sports accessories, active gear, rorraxy retail"),
+    "11": ("pottery-clay", "POTTERY & CLAY", "rorraxy-pottery-clay-handcrafted-art", "rorraxy, pottery and clay, clay craft, ceramic decor, rorraxy retail"),
+    "12": ("shoes", "SHOES", "rorraxy-shoes-footwear-style-collection", "rorraxy, shoes, luxury footwear, modern shoes, rorraxy retail"),
+}
+
+# 2K High-Resolution 9:16 Reels Standard (1440 x 2560)
+TARGET_WIDTH = 1440
+TARGET_HEIGHT = 2560
+WEBP_QUALITY = 92
+
+
+def get_rembg_session():
+    """AI ব্যাকগ্রাউন্ড রিমুভার (rembg) লোড করে, না থাকলে অটো ইনস্টল করে"""
+    try:
+        from rembg import new_session, remove
+        return remove, new_session("u2net")
+    except ImportError:
+        import subprocess
+        import sys
+        print("[*] AI ব্যাকগ্রাউন্ড রিমুভার ইনস্টল হচ্ছে (প্রথমবার ২০-৩০ সেকেন্ড সময় নেবে)...")
+        subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "rembg", "onnxruntime"])
+        from rembg import new_session, remove
+        return remove, new_session("u2net")
+
+
+def has_white_background(img: Image.Image) -> bool:
+    """ছবির চারপাশের প্রান্তে সাদা ব্যাকগ্রাউন্ড আছে কিনা তা স্বয়ংক্রিয়ভাবে শনাক্ত করে"""
+    rgb = img.convert("RGB").resize((100, 100), Image.Resampling.BILINEAR)
+    pixels = list(rgb.getdata())
+    border_pixels = []
+    for y in range(100):
+        for x in range(100):
+            if x < 6 or x >= 94 or y < 6 or y >= 94:
+                border_pixels.append(pixels[y * 100 + x])
+    white_count = sum(1 for r, g, b in border_pixels if r >= 235 and g >= 235 and b >= 235)
+    return (white_count / max(1, len(border_pixels))) >= 0.65
+
+
+def remove_bg_to_luxury_dark(img: Image.Image, remove_fn, session) -> Image.Image:
+    """সাদা ব্যাকগ্রাউন্ড রিমুভ করে প্রোডাক্টটিকে একদম ব্ল্যাঙ্ক গভীর কালো লাক্সারি 9:16 ফ্রেমে বসায়"""
+    rgba_cutout = remove_fn(img.convert("RGBA"), session=session)
+
+    # প্রোডাক্টের চারপাশের অতিরিক্ত স্বচ্ছ (empty) অংশ ছাঁটাই করে প্রোডাক্টটিকে নিখুঁতভাবে কেন্দ্রস্থ করা
+    bbox = rgba_cutout.getbbox()
+    if bbox:
+        rgba_cutout = rgba_cutout.crop(bbox)
+
+    # পুরো 9:16 ক্যানভাস একদম সলিড ব্ল্যাঙ্ক গভীর কালো (#05050a) রাখা (কোনো ব্লার ইফেক্ট ছাড়া)
+    canvas = Image.new("RGBA", (TARGET_WIDTH, TARGET_HEIGHT), (5, 5, 10, 255))
+
+    # প্রোডাক্টটিকে ফ্রেমের প্রস্থের সর্বোচ্চ ৮৮% এবং উচ্চতার ৭৮%-এর মধ্যে সুন্দরভাবে ফিট করা
+    max_w = int(TARGET_WIDTH * 0.88)
+    max_h = int(TARGET_HEIGHT * 0.78)
+    scale = min(max_w / max(1, rgba_cutout.width), max_h / max(1, rgba_cutout.height))
+    new_w = max(1, int(round(rgba_cutout.width * scale)))
+    new_h = max(1, int(round(rgba_cutout.height * scale)))
+
+    fg = rgba_cutout.resize((new_w, new_h), Image.Resampling.LANCZOS)
+    paste_x = (TARGET_WIDTH - new_w) // 2
+    paste_y = (TARGET_HEIGHT - new_h) // 2
+
+    canvas.paste(fg, (paste_x, paste_y), fg)
+    final_rgb = canvas.convert("RGB")
+    return ImageEnhance.Sharpness(final_rgb).enhance(1.06)
+
+
+def convert_to_hq_reels_9_16(img: Image.Image) -> Image.Image:
+    """
+    9:16 বা পোর্ট্রেট ছবিকে কোনো ব্লার/বর্ডার ছাড়াই সরাসরি ফুল-স্ক্রিন HQ WebP করে,
+    এবং 2:3, 3:2, 1:1 ছবিগুলোকে ন্যাচারাল স্মুথ ব্লার ব্যাকগ্রাউন্ডে নিখুঁত 9:16 ফ্রেমে বসায়।
+    """
+    img = ImageOps.exif_transpose(img).convert("RGB")
+    src_ratio = img.width / max(1, img.height)
+    target_ratio = TARGET_WIDTH / TARGET_HEIGHT  # 0.5625 (9:16)
+
+    # ১. ছবিটি 9:16 বা কাছাকাছি পোর্ট্রেট হলে (যেমন 9:16, 4:5 বা মোবাইলের লম্বা ছবি) সরাসরি ফুল-ফ্রেম হবে
+    if src_ratio <= 0.63:
+        canvas = ImageOps.fit(
+            img,
+            (TARGET_WIDTH, TARGET_HEIGHT),
+            method=Image.Resampling.LANCZOS,
+            centering=(0.5, 0.5)
+        )
+        return ImageEnhance.Sharpness(canvas).enhance(1.06)
+
+    # ২. 2:3, 3:2, 1:1 ছবির জন্য ন্যাচারাল ডার্ক লাক্সারি ব্লার ব্যাকগ্রাউন্ড
+    small_bg = ImageOps.fit(img, (216, 384), method=Image.Resampling.BILINEAR)
+    small_bg = small_bg.filter(ImageFilter.GaussianBlur(radius=22))
+    bg = small_bg.resize((TARGET_WIDTH, TARGET_HEIGHT), Image.Resampling.BILINEAR).convert("RGBA")
+
+    dark_alpha = 165 if src_ratio >= 0.85 else 150
+    dark_layer = Image.new("RGBA", (TARGET_WIDTH, TARGET_HEIGHT), (5, 5, 10, dark_alpha))
+    bg = Image.alpha_composite(bg, dark_layer)
+
+    # ৩. মূল ছবি আনুপাতিক হারে ফিট করা (কোনো কাটা-ছেঁড়া ছাড়া)
+    scale = min(TARGET_WIDTH / max(1, img.width), TARGET_HEIGHT / max(1, img.height))
+    new_w = max(1, int(round(img.width * scale)))
+    new_h = max(1, int(round(img.height * scale)))
+    fg = img.resize((new_w, new_h), Image.Resampling.LANCZOS).convert("RGBA")
+
+    # প্রান্তে ন্যাচারাল স্মুথ ফেইড (মূল ছবির ভেতরে খুব সামান্য জায়গায় মিশে যাবে)
+    fade_ratio = 0.045 if src_ratio < 0.85 else 0.07
+    fade_h = min(max(18, int(new_h * fade_ratio)), new_h // 3)
+    col_alpha = [255] * new_h
+    for y in range(fade_h):
+        t = y / max(1, fade_h)
+        smooth_t = t * t * (3.0 - 2.0 * t)
+        val = int(255 * smooth_t)
+        col_alpha[y] = val
+        col_alpha[new_h - 1 - y] = val
+
+    alpha_1d = Image.new("L", (1, new_h))
+    alpha_1d.putdata(col_alpha)
+    alpha = alpha_1d.resize((new_w, new_h), Image.Resampling.BILINEAR)
+    fg.putalpha(alpha)
+
+    paste_x = (TARGET_WIDTH - new_w) // 2
+    paste_y = (TARGET_HEIGHT - new_h) // 2
+    bg.paste(fg, (paste_x, paste_y), fg)
+
+    # ৪. ওপর ও নিচে সফট ভিননেট গ্রেডিয়েন্ট (কোনো কৃত্রিম সিমার বা দাগ ছাড়া)
+    vig_col = []
+    top_span = max(1.0, TARGET_HEIGHT * 0.14)
+    bot_start = TARGET_HEIGHT * 0.80
+    bot_span = max(1.0, TARGET_HEIGHT * 0.20)
+    for y in range(TARGET_HEIGHT):
+        top_factor = max(0.0, 1.0 - (y / top_span)) ** 2
+        bot_factor = max(0.0, (y - bot_start) / bot_span) ** 1.6 if y > bot_start else 0.0
+        a = min(165, int((top_factor * 100) + (bot_factor * 165)))
+        vig_col.append(a)
+
+    vig_alpha_1d = Image.new("L", (1, TARGET_HEIGHT))
+    vig_alpha_1d.putdata(vig_col)
+    vig_alpha = vig_alpha_1d.resize((TARGET_WIDTH, TARGET_HEIGHT), Image.Resampling.BILINEAR)
+    vignette = Image.new("RGBA", (TARGET_WIDTH, TARGET_HEIGHT), (0, 0, 0, 0))
+    vignette.putalpha(vig_alpha)
+
+    canvas = Image.alpha_composite(bg, vignette).convert("RGB")
+    canvas = ImageEnhance.Sharpness(canvas).enhance(1.06)
+    return canvas
+
+
+def build_seo_exif(title: str, description: str, keywords: str) -> bytes:
+    """WebP ফাইলের ভেতরে rorraxy ব্র্যান্ড ও ক্যাটাগরির পূর্ণাঙ্গ SEO মেটাডেটা এম্বেড করে"""
+    exif = Image.Exif()
+    exif[0x010E] = description                    # ImageDescription
+    exif[0x013B] = "rorraxy"                      # Artist / Brand
+    exif[0x8298] = "Copyright rorraxy"            # Copyright
+    exif[0x9C9B] = title.encode("utf-16le")       # XPTitle
+    exif[0x9C9C] = description.encode("utf-16le") # XPComment
+    exif[0x9C9E] = keywords.encode("utf-16le")    # XPKeywords
+    exif[0x9C9F] = "rorraxy".encode("utf-16le")   # XPAuthor
+    return exif.tobytes()
+
+
+def run_rorraxy_reels_pipeline(input_dir: str = "input_photos", output_dir: str = "rorraxy_output"):
+    print("=" * 60)
+    print("  rorraxy - 9:16 HQ WebP & Brand SEO Auto-Processor")
+    print("=" * 60)
+    for k, v in CATEGORIES_SEO.items():
+        print(f"  [{k:>2}] {v[1]}")
+    print("=" * 60)
+
+    cat_choice = input("ক্যাটাগরি নম্বর দিন (1-12): ").strip()
+    if cat_choice not in CATEGORIES_SEO:
+        print("[!] ভুল নম্বর দিয়েছেন। ডিফল্ট হিসেবে '1' (WATCHES) নেওয়া হলো।")
+        cat_choice = "1"
+
+    cat_key, cat_title, seo_slug, seo_keywords = CATEGORIES_SEO[cat_choice]
+    print(f"\nনির্বাচিত ক্যাটাগরি: {cat_title} | ফিক্সড ফ্রেম: 9:16 (1440x2560 HQ WebP)")
+
+    remove_fn, rembg_session = (None, None)
+
+    # Google Colab পরিবেশ চেক করা (থাকলে সরাসরি ব্রাউজার থেকে আপলোড ও অটো-ডাউনলোড হবে)
+    in_colab = False
+    try:
+        import google.colab  # noqa: F401
+        from google.colab import files as colab_files
+        in_colab = True
+    except ImportError:
+        in_colab = False
+
+    in_path = Path(input_dir)
+    out_path = Path(output_dir)
+
+    # আগের পুরোনো ছবি পরিষ্কার করে নতুন ব্যাচের জন্য প্রস্তুত করা
+    if in_path.exists():
+        for old_f in in_path.iterdir():
+            if old_f.is_file():
+                old_f.unlink()
+    in_path.mkdir(parents=True, exist_ok=True)
+    out_path.mkdir(parents=True, exist_ok=True)
+
+    if in_colab:
+        print("\n[Colab Mode] আপনার ২০-২৫টি (বা যতগুলো খুশি) ছবি আপলোড করুন:")
+        uploaded = colab_files.upload()
+        if not uploaded:
+            print("[!] কোনো ফাইল আপলোড করা হয়নি।")
+            return
+        for fname, content in uploaded.items():
+            (in_path / fname).write_bytes(content)
+
+    valid_exts = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tiff"}
+    files = sorted([f for f in in_path.iterdir() if f.is_file() and f.suffix.lower() in valid_exts])
+
+    if not files:
+        print(f"\n[!] '{input_dir}' ফোল্ডারে কোনো ছবি পাওয়া যায়নি! ফোল্ডারে ছবি রেখে আবার রান করুন।")
+        return
+
+    zip_path = out_path / f"rorraxy-{cat_key}-9x16-hq-seo.zip"
+    csv_path = out_path / f"rorraxy-{cat_key}-seo-data.csv"
+
+    processed_files = []
+    csv_rows = [["File Name", "Brand", "Category", "Resolution", "Format", "SEO Title", "Alt Text", "Search Keywords"]]
+
+    print(f"\nমোট {len(files)}টি ছবি প্রসেস হচ্ছে... অনুগ্রহ করে অপেক্ষা করুন...")
+    for idx, fpath in enumerate(files, start=1):
+        try:
+            with Image.open(fpath) as img:
+                base_img = ImageOps.exif_transpose(img)
+                if has_white_background(base_img):
+                    if remove_fn is None:
+                        remove_fn, rembg_session = get_rembg_session()
+                    hq_reels = remove_bg_to_luxury_dark(base_img, remove_fn, rembg_session)
+                else:
+                    hq_reels = convert_to_hq_reels_9_16(base_img)
+
+                out_name = f"{seo_slug}-{idx:02d}.webp"
+                out_file = out_path / out_name
+
+                seo_title = f"rorraxy {cat_title.title()} Collection #{idx:02d}"
+                alt_text = f"rorraxy {cat_title.lower()} high resolution 9:16 reels showcase"
+                exif_bytes = build_seo_exif(seo_title, alt_text, seo_keywords)
+
+                hq_reels.save(
+                    out_file,
+                    format="WEBP",
+                    quality=WEBP_QUALITY,
+                    method=4,
+                    exif=exif_bytes
+                )
+                processed_files.append(out_file)
+                csv_rows.append([
+                    out_name, "rorraxy", cat_key, f"{TARGET_WIDTH}x{TARGET_HEIGHT}",
+                    "WEBP", seo_title, alt_text, seo_keywords
+                ])
+                print(f"  [✓] ({idx}/{len(files)}) {fpath.name} -> {out_name}")
+        except Exception as e:
+            print(f"  [✗] {fpath.name} স্কিপ করা হয়েছে (কারণ: {e})")
+
+    with open(csv_path, mode="w", newline="", encoding="utf-8") as cf:
+        writer = csv.writer(cf)
+        writer.writerows(csv_rows)
+
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+        for pf in processed_files:
+            zf.write(pf, arcname=pf.name)
+        zf.write(csv_path, arcname=csv_path.name)
+
+    print("\n" + "=" * 60)
+    print(f"সম্পন্ন! মোট {len(processed_files)}টি হাই-রেজোলিউশন WebP ছবি তৈরি হয়েছে।")
+    print(f"ZIP ফাইল লোকেশন: {zip_path.resolve()}")
+    print("=" * 60)
+
+    if in_colab:
+        print("অটোমেটিক ZIP ডাউনলোড শুরু হচ্ছে...")
+        colab_files.download(str(zip_path))
+
+
+if __name__ == "__main__":
+    run_rorraxy_reels_pipeline()
