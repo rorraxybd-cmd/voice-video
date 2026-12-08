@@ -1,1 +1,477 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>rorraxy • 9:16 live studio recorder</title>
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+:root {
+  --bg-main: #030305;
+  --surface: rgba(14, 14, 22, 0.96);
+  --surface-soft: rgba(255, 255, 255, 0.04);
+  --gold-grad: linear-gradient(135deg, #c99e3e 0%, #fff4b8 35%, #d4af37 60%, #fff6c2 85%, #b88625 100%);
+  --gold-text: #fff6c2;
+  --text-main: #ffffff;
+  --text-muted: rgba(255, 255, 255, 0.68);
+  --pink-accent: #ff5ca8;
+}
 
+* {
+  box-sizing: border-box;
+  border: none !important;
+  outline: none;
+}
+
+body {
+  margin: 0;
+  padding: 18px 14px 40px 14px;
+  min-height: 100vh;
+  background: radial-gradient(circle at 50% 0%, #121220 0%, #030305 68%);
+  color: var(--text-main);
+  font-family: 'Poppins', sans-serif;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.brand-header {
+  text-align: center;
+  margin-bottom: 16px;
+}
+
+.brand-title {
+  margin: 0;
+  font-size: 1.35rem;
+  font-weight: 800;
+  letter-spacing: 0.8px;
+  text-transform: lowercase;
+  background: var(--gold-grad);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+.brand-sub {
+  margin: 4px 0 0 0;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.studio-layout {
+  width: 100%;
+  max-width: 1060px;
+  display: grid;
+  grid-template-columns: 1fr 390px;
+  gap: 22px;
+  align-items: start;
+}
+
+@media (max-width: 900px) {
+  .studio-layout {
+    grid-template-columns: 1fr;
+    justify-items: center;
+  }
+}
+
+.panel-card {
+  width: 100%;
+  background: var(--surface);
+  border-radius: 22px;
+  padding: 18px;
+  box-shadow: 0 18px 45px rgba(0, 0, 0, 0.8), inset 0 1px 0 rgba(255, 246, 194, 0.08);
+}
+
+.section-label {
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  color: var(--gold-text);
+  margin-bottom: 8px;
+  display: block;
+}
+
+.controls-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.btn {
+  padding: 10px 15px;
+  border-radius: 14px;
+  font-family: 'Poppins', sans-serif;
+  font-size: 0.75rem;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: transform 0.18s ease, opacity 0.18s ease;
+}
+
+.btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.btn-gold {
+  background: var(--gold-grad);
+  color: #050508;
+  box-shadow: 0 6px 18px rgba(212, 175, 55, 0.25);
+}
+
+.btn-dark {
+  background: var(--surface-soft);
+  color: var(--text-main);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.btn-rec {
+  background: linear-gradient(135deg, #ff3b8d 0%, #ff75b5 100%);
+  color: #ffffff;
+  box-shadow: 0 6px 20px rgba(255, 59, 141, 0.32);
+}
+
+.btn-stop {
+  background: #1f1f2e;
+  color: #fff6c2;
+}
+
+textarea.html-editor {
+  width: 100%;
+  height: 175px;
+  border-radius: 16px;
+  background: #06060a;
+  color: #e9ecf5;
+  padding: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.72rem;
+  line-height: 1.45;
+  resize: vertical;
+  box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.8);
+}
+
+.settings-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+  margin: 12px 0 14px 0;
+}
+
+.setting-box {
+  background: var(--surface-soft);
+  border-radius: 14px;
+  padding: 10px 12px;
+}
+
+.setting-box label {
+  display: block;
+  font-size: 0.68rem;
+  color: var(--text-muted);
+  margin-bottom: 4px;
+}
+
+.setting-box input,
+.setting-box select {
+  width: 100%;
+  background: #07070c;
+  color: #ffffff;
+  border-radius: 10px;
+  padding: 7px 9px;
+  font-family: 'Poppins', sans-serif;
+  font-size: 0.76rem;
+}
+
+.status-bar {
+  background: rgba(212, 175, 55, 0.08);
+  border-radius: 14px;
+  padding: 10px 12px;
+  font-size: 0.74rem;
+  color: var(--gold-text);
+  margin-top: 10px;
+  line-height: 1.45;
+}
+
+.preview-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.phone-9x16-stage {
+  width: 360px;
+  max-width: 92vw;
+  aspect-ratio: 9 / 16;
+  border-radius: 28px;
+  overflow: hidden;
+  background: #030305;
+  position: relative;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.92), 0 0 28px rgba(212, 175, 55, 0.14);
+}
+
+.phone-9x16-stage iframe {
+  width: 100%;
+  height: 100%;
+  display: block;
+  background: #030305;
+}
+
+.rec-badge {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 20;
+  background: rgba(255, 59, 141, 0.92);
+  color: #fff;
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 5px 10px;
+  border-radius: 999px;
+  display: none;
+  align-items: center;
+  gap: 6px;
+}
+
+.rec-badge.active {
+  display: inline-flex;
+}
+
+.rec-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #fff;
+}
+</style>
+</head>
+<body>
+
+  <header class="brand-header">
+    <h1 class="brand-title">rorraxy • 9:16 live recorder</h1>
+    <p class="brand-sub">লাইভ ব্রাউজার থেকেই আপনার HTML পেজ চালিয়ে 9:16 ভিডিও রেকর্ড ও ডাউনলোড করুন</p>
+  </header>
+
+  <main class="studio-layout">
+    <section class="panel-card">
+      <span class="section-label">১. আপনার HTML ফাইল আপলোড বা কোড পেস্ট করুন</span>
+      <div class="controls-row">
+        <input type="file" id="htmlFileInput" accept=".html,.htm" style="display:none">
+        <button type="button" class="btn btn-dark" onclick="document.getElementById('htmlFileInput').click()">
+          HTML ফাইল নিন
+        </button>
+        <button type="button" class="btn btn-gold" onclick="applyHtmlToStage()">
+          9:16 ফ্রেমে লোড করুন
+        </button>
+        <button type="button" class="btn btn-dark" onclick="clearStage()">
+          ক্লিয়ার
+        </button>
+      </div>
+
+      <textarea id="htmlCodeInput" class="html-editor" placeholder="এখানে আপনার সম্পূর্ণ HTML কোড পেস্ট করুন অথবা উপরের 'HTML ফাইল নিন' বাটনে চাপুন..."></textarea>
+
+      <div class="settings-grid">
+        <div class="setting-box">
+          <label for="scrollSecInput">অটো-স্ক্রল সময় (সেকেন্ড)</label>
+          <input type="number" id="scrollSecInput" value="14" min="4" max="60" step="1">
+        </div>
+        <div class="setting-box">
+          <label for="fpsSelect">ফ্রেম রেট (FPS)</label>
+          <select id="fpsSelect">
+            <option value="24" selected>24 FPS (স্মুথ)</option>
+            <option value="30">30 FPS (হাই)</option>
+          </select>
+        </div>
+      </div>
+
+      <span class="section-label">২. রেকর্ডিং ও ডাউনলোড</span>
+      <div class="controls-row">
+        <button type="button" id="startRecBtn" class="btn btn-rec" onclick="startRecording()">
+          রেকর্ড শুরু করুন (9:16)
+        </button>
+        <button type="button" id="stopRecBtn" class="btn btn-stop" onclick="stopRecording()" disabled>
+          থামুন ও ডাউনলোড করুন
+        </button>
+        <button type="button" class="btn btn-dark" onclick="startSmoothAutoScroll()">
+          শুধু অটো-স্ক্রল দেখুন
+        </button>
+      </div>
+
+      <div id="statusBox" class="status-bar">
+        প্রস্তুত: আপনার HTML কোড/ফাইল লোড করে 'রেকর্ড শুরু করুন'-এ চাপুন। ব্রাউজার যে ট্যাব বা উইন্ডো শেয়ার করতে চাইবে, সেখান থেকে এই পেজটি (বা আপনার 9:16 ফ্রেম) সিলেক্ট করলেই রেকর্ডিং শুরু হবে।
+      </div>
+    </section>
+
+    <section class="preview-col">
+      <div class="phone-9x16-stage" id="captureStage">
+        <div id="recBadge" class="rec-badge">
+          <span class="rec-dot"></span> REC
+        </div>
+        <iframe id="previewFrame" sandbox="allow-scripts allow-same-origin allow-forms allow-popups"></iframe>
+      </div>
+    </section>
+  </main>
+
+<script>
+let mediaRecorder = null;
+let recordedChunks = [];
+let activeStream = null;
+let autoScrollTimer = null;
+
+function setStatus(msg) {
+  document.getElementById('statusBox').textContent = msg;
+}
+
+document.getElementById('htmlFileInput').addEventListener('change', function (e) {
+  const file = e.target.files && e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = function (ev) {
+    document.getElementById('htmlCodeInput').value = ev.target.result || '';
+    applyHtmlToStage();
+    setStatus(`ফাইল লোড হয়েছে: ${file.name}`);
+  };
+  reader.readAsText(file, 'utf-8');
+});
+
+function applyHtmlToStage() {
+  const code = document.getElementById('htmlCodeInput').value;
+  if (!code.trim()) {
+    setStatus('আগে HTML কোড পেস্ট করুন বা ফাইল আপলোড করুন।');
+    return;
+  }
+  const frame = document.getElementById('previewFrame');
+  frame.srcdoc = code;
+  setStatus('HTML পেজ 9:16 ফ্রেমে লোড হয়েছে। অ্যানিমেশন ও লেআউট দেখে রেকর্ড শুরু করতে পারেন।');
+}
+
+function clearStage() {
+  stopAutoScroll();
+  document.getElementById('htmlCodeInput').value = '';
+  document.getElementById('previewFrame').srcdoc = '';
+  setStatus('ক্লিয়ার করা হয়েছে।');
+}
+
+function stopAutoScroll() {
+  if (autoScrollTimer) {
+    cancelAnimationFrame(autoScrollTimer);
+    autoScrollTimer = null;
+  }
+}
+
+function startSmoothAutoScroll() {
+  stopAutoScroll();
+  const frame = document.getElementById('previewFrame');
+  const doc = frame.contentDocument || (frame.contentWindow && frame.contentWindow.document);
+  const win = frame.contentWindow;
+  if (!doc || !win) return;
+
+  const durationSec = Math.max(4, Number(document.getElementById('scrollSecInput').value) || 14);
+  const maxScroll = Math.max(0, (doc.documentElement.scrollHeight || doc.body.scrollHeight || 0) - frame.clientHeight);
+  if (maxScroll <= 0) return;
+
+  const startTime = performance.now();
+  const totalMs = durationSec * 1000;
+
+  function step(now) {
+    const elapsed = now - startTime;
+    const t = Math.min(1, elapsed / totalMs);
+    const ease = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+    win.scrollTo(0, maxScroll * ease);
+    if (t < 1) {
+      autoScrollTimer = requestAnimationFrame(step);
+    } else {
+      autoScrollTimer = null;
+    }
+  }
+
+  win.scrollTo(0, 0);
+  autoScrollTimer = requestAnimationFrame(step);
+}
+
+async function startRecording() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+    setStatus('এই ব্রাউজারে স্ক্রিন/ট্যাব ক্যাপচার সাপোর্ট করছে না। Chrome বা Edge ব্যবহার করুন।');
+    return;
+  }
+
+  try {
+    const fps = Number(document.getElementById('fpsSelect').value) || 24;
+    activeStream = await navigator.mediaDevices.getDisplayMedia({
+      video: { frameRate: { ideal: fps, max: fps } },
+      audio: false
+    });
+
+    recordedChunks = [];
+    const preferredTypes = [
+      'video/webm;codecs=vp9',
+      'video/webm;codecs=vp8',
+      'video/webm',
+      'video/mp4'
+    ];
+    const mimeType = preferredTypes.find(t => MediaRecorder.isTypeSupported(t)) || '';
+
+    mediaRecorder = mimeType
+      ? new MediaRecorder(activeStream, { mimeType, videoBitsPerSecond: 6000000 })
+      : new MediaRecorder(activeStream, { videoBitsPerSecond: 6000000 });
+
+    mediaRecorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) {
+        recordedChunks.push(ev.data);
+      }
+    };
+
+    mediaRecorder.onstop = () => {
+      stopAutoScroll();
+      document.getElementById('recBadge').classList.remove('active');
+      document.getElementById('startRecBtn').disabled = false;
+      document.getElementById('stopRecBtn').disabled = true;
+
+      if (activeStream) {
+        activeStream.getTracks().forEach(tr => tr.stop());
+        activeStream = null;
+      }
+
+      if (recordedChunks.length > 0) {
+        const finalType = mimeType || 'video/webm';
+        const ext = finalType.includes('mp4') ? 'mp4' : 'webm';
+        const blob = new Blob(recordedChunks, { type: finalType });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `rorraxy-9x16.${ext}`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+        setStatus(`ভিডিও ডাউনলোড শুরু হয়েছে: rorraxy-9x16.${ext}`);
+      } else {
+        setStatus('কোনো ভিডিও ডেটা ক্যাপচার হয়নি।');
+      }
+    };
+
+    mediaRecorder.start(250);
+    document.getElementById('recBadge').classList.add('active');
+    document.getElementById('startRecBtn').disabled = true;
+    document.getElementById('stopRecBtn').disabled = false;
+    setStatus('রেকর্ডিং চলছে... অটো-স্ক্রল শুরু হচ্ছে। শেষ হলে "থামুন ও ডাউনলোড করুন" চাপুন।');
+    startSmoothAutoScroll();
+  } catch (err) {
+    setStatus('রেকর্ডিং বাতিল বা অনুমোদন পাওয়া যায়নি।');
+  }
+}
+
+function stopRecording() {
+  if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+    mediaRecorder.stop();
+  }
+}
+</script>
+</body>
+</html>
