@@ -14,7 +14,6 @@
   --gold-text: #fff6c2;
   --text-main: #ffffff;
   --text-muted: rgba(255, 255, 255, 0.68);
-  --pink-accent: #ff5ca8;
 }
 
 * {
@@ -160,9 +159,15 @@ textarea.html-editor {
 
 .settings-grid {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(3, 1fr);
   gap: 10px;
   margin: 12px 0 14px 0;
+}
+
+@media (max-width: 600px) {
+  .settings-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .setting-box {
@@ -255,7 +260,7 @@ textarea.html-editor {
 
   <header class="brand-header">
     <h1 class="brand-title">rorraxy • 9:16 live recorder</h1>
-    <p class="brand-sub">লাইভ ব্রাউজার থেকেই আপনার HTML পেজ চালিয়ে 9:16 ভিডিও রেকর্ড ও ডাউনলোড করুন</p>
+    <p class="brand-sub">যেমন দেখা যাচ্ছে ঠিক তেমনই 9:16 ফ্রেমে চালিয়ে ভিডিও রেকর্ড ও ডাউনলোড করুন</p>
   </header>
 
   <main class="studio-layout">
@@ -278,14 +283,21 @@ textarea.html-editor {
 
       <div class="settings-grid">
         <div class="setting-box">
-          <label for="scrollSecInput">অটো-স্ক্রল সময় (সেকেন্ড)</label>
-          <input type="number" id="scrollSecInput" value="14" min="4" max="60" step="1">
+          <label for="scrollSecInput">স্ক্রল/ভিডিও সময় (সেকেন্ড)</label>
+          <input type="number" id="scrollSecInput" value="14" min="4" max="90" step="1">
         </div>
         <div class="setting-box">
           <label for="fpsSelect">ফ্রেম রেট (FPS)</label>
           <select id="fpsSelect">
-            <option value="24" selected>24 FPS (স্মুথ)</option>
-            <option value="30">30 FPS (হাই)</option>
+            <option value="30" selected>30 FPS (হাই কোয়ালিটি)</option>
+            <option value="24">24 FPS (স্মুথ)</option>
+          </select>
+        </div>
+        <div class="setting-box">
+          <label for="autoStopSelect">সময় শেষ হলে কী হবে?</label>
+          <select id="autoStopSelect">
+            <option value="yes" selected>নিজেই থেমে ডাউনলোড হবে</option>
+            <option value="no">আমি নিজে থামাব</option>
           </select>
         </div>
       </div>
@@ -304,7 +316,7 @@ textarea.html-editor {
       </div>
 
       <div id="statusBox" class="status-bar">
-        প্রস্তুত: আপনার HTML কোড/ফাইল লোড করে 'রেকর্ড শুরু করুন'-এ চাপুন। ব্রাউজার যে ট্যাব বা উইন্ডো শেয়ার করতে চাইবে, সেখান থেকে এই পেজটি (বা আপনার 9:16 ফ্রেম) সিলেক্ট করলেই রেকর্ডিং শুরু হবে।
+        প্রস্তুত: HTML কোড/ফাইল লোড করে 'রেকর্ড শুরু করুন'-এ চাপুন এবং ব্রাউজার পপ-আপে এই ট্যাব/উইন্ডোটি সিলেক্ট করে Share দিন।
       </div>
     </section>
 
@@ -323,6 +335,7 @@ let mediaRecorder = null;
 let recordedChunks = [];
 let activeStream = null;
 let autoScrollTimer = null;
+let autoStopTimeout = null;
 
 function setStatus(msg) {
   document.getElementById('statusBox').textContent = msg;
@@ -353,6 +366,10 @@ function applyHtmlToStage() {
 
 function clearStage() {
   stopAutoScroll();
+  if (autoStopTimeout) {
+    clearTimeout(autoStopTimeout);
+    autoStopTimeout = null;
+  }
   document.getElementById('htmlCodeInput').value = '';
   document.getElementById('previewFrame').srcdoc = '';
   setStatus('ক্লিয়ার করা হয়েছে।');
@@ -365,17 +382,18 @@ function stopAutoScroll() {
   }
 }
 
-function startSmoothAutoScroll() {
+function startSmoothAutoScroll(onComplete) {
   stopAutoScroll();
   const frame = document.getElementById('previewFrame');
   const doc = frame.contentDocument || (frame.contentWindow && frame.contentWindow.document);
   const win = frame.contentWindow;
-  if (!doc || !win) return;
+  if (!doc || !win) {
+    if (typeof onComplete === 'function') onComplete();
+    return;
+  }
 
   const durationSec = Math.max(4, Number(document.getElementById('scrollSecInput').value) || 14);
   const maxScroll = Math.max(0, (doc.documentElement.scrollHeight || doc.body.scrollHeight || 0) - frame.clientHeight);
-  if (maxScroll <= 0) return;
-
   const startTime = performance.now();
   const totalMs = durationSec * 1000;
 
@@ -383,11 +401,14 @@ function startSmoothAutoScroll() {
     const elapsed = now - startTime;
     const t = Math.min(1, elapsed / totalMs);
     const ease = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
-    win.scrollTo(0, maxScroll * ease);
+    if (maxScroll > 0) {
+      win.scrollTo(0, maxScroll * ease);
+    }
     if (t < 1) {
       autoScrollTimer = requestAnimationFrame(step);
     } else {
       autoScrollTimer = null;
+      if (typeof onComplete === 'function') onComplete();
     }
   }
 
@@ -402,7 +423,10 @@ async function startRecording() {
   }
 
   try {
-    const fps = Number(document.getElementById('fpsSelect').value) || 24;
+    const fps = Number(document.getElementById('fpsSelect').value) || 30;
+    const durationSec = Math.max(4, Number(document.getElementById('scrollSecInput').value) || 14);
+    const autoStop = document.getElementById('autoStopSelect').value === 'yes';
+
     activeStream = await navigator.mediaDevices.getDisplayMedia({
       video: { frameRate: { ideal: fps, max: fps } },
       audio: false
@@ -418,8 +442,8 @@ async function startRecording() {
     const mimeType = preferredTypes.find(t => MediaRecorder.isTypeSupported(t)) || '';
 
     mediaRecorder = mimeType
-      ? new MediaRecorder(activeStream, { mimeType, videoBitsPerSecond: 6000000 })
-      : new MediaRecorder(activeStream, { videoBitsPerSecond: 6000000 });
+      ? new MediaRecorder(activeStream, { mimeType, videoBitsPerSecond: 8000000 })
+      : new MediaRecorder(activeStream, { videoBitsPerSecond: 8000000 });
 
     mediaRecorder.ondataavailable = (ev) => {
       if (ev.data && ev.data.size > 0) {
@@ -429,6 +453,10 @@ async function startRecording() {
 
     mediaRecorder.onstop = () => {
       stopAutoScroll();
+      if (autoStopTimeout) {
+        clearTimeout(autoStopTimeout);
+        autoStopTimeout = null;
+      }
       document.getElementById('recBadge').classList.remove('active');
       document.getElementById('startRecBtn').disabled = false;
       document.getElementById('stopRecBtn').disabled = true;
@@ -460,14 +488,27 @@ async function startRecording() {
     document.getElementById('recBadge').classList.add('active');
     document.getElementById('startRecBtn').disabled = true;
     document.getElementById('stopRecBtn').disabled = false;
-    setStatus('রেকর্ডিং চলছে... অটো-স্ক্রল শুরু হচ্ছে। শেষ হলে "থামুন ও ডাউনলোড করুন" চাপুন।');
-    startSmoothAutoScroll();
+
+    if (autoStop) {
+      setStatus(`রেকর্ডিং চলছে (${durationSec} সেকেন্ড)... সময় শেষ হলে নিজে থেকেই ডাউনলোড শুরু হবে।`);
+      autoStopTimeout = setTimeout(() => {
+        stopRecording();
+      }, durationSec * 1000 + 400);
+      startSmoothAutoScroll();
+    } else {
+      setStatus('রেকর্ডিং চলছে... শেষ হলে "থামুন ও ডাউনলোড করুন" চাপুন।');
+      startSmoothAutoScroll();
+    }
   } catch (err) {
     setStatus('রেকর্ডিং বাতিল বা অনুমোদন পাওয়া যায়নি।');
   }
 }
 
 function stopRecording() {
+  if (autoStopTimeout) {
+    clearTimeout(autoStopTimeout);
+    autoStopTimeout = null;
+  }
   if (mediaRecorder && mediaRecorder.state !== 'inactive') {
     mediaRecorder.stop();
   }
