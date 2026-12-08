@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>rorraxy • 9:16 live studio recorder</title>
+<title>rorraxy • 9:16 direct recorder</title>
 <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <style>
 :root {
@@ -145,7 +145,7 @@ body {
 
 textarea.html-editor {
   width: 100%;
-  height: 175px;
+  height: 170px;
   border-radius: 16px;
   background: #06060a;
   color: #e9ecf5;
@@ -159,15 +159,9 @@ textarea.html-editor {
 
 .settings-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   gap: 10px;
   margin: 12px 0 14px 0;
-}
-
-@media (max-width: 600px) {
-  .settings-grid {
-    grid-template-columns: 1fr;
-  }
 }
 
 .setting-box {
@@ -208,6 +202,7 @@ textarea.html-editor {
   display: flex;
   flex-direction: column;
   align-items: center;
+  gap: 12px;
 }
 
 .phone-9x16-stage {
@@ -254,13 +249,20 @@ textarea.html-editor {
   border-radius: 50%;
   background: #fff;
 }
+
+.download-bar {
+  width: 360px;
+  max-width: 92vw;
+  display: flex;
+  justify-content: center;
+}
 </style>
 </head>
 <body>
 
   <header class="brand-header">
-    <h1 class="brand-title">rorraxy • 9:16 live recorder</h1>
-    <p class="brand-sub">যেমন দেখা যাচ্ছে ঠিক তেমনই 9:16 ফ্রেমে চালিয়ে ভিডিও রেকর্ড ও ডাউনলোড করুন</p>
+    <h1 class="brand-title">rorraxy • 9:16 direct studio</h1>
+    <p class="brand-sub">9:16 অনুপাতে পেজ চালিয়ে সরাসরি ভিডিও ডাউনলোড করুন</p>
   </header>
 
   <main class="studio-layout">
@@ -279,63 +281,62 @@ textarea.html-editor {
         </button>
       </div>
 
-      <textarea id="htmlCodeInput" class="html-editor" placeholder="এখানে আপনার সম্পূর্ণ HTML কোড পেস্ট করুন অথবা উপরের 'HTML ফাইল নিন' বাটনে চাপুন..."></textarea>
+      <textarea id="htmlCodeInput" class="html-editor" placeholder="এখানে আপনার HTML কোড পেস্ট করুন অথবা 'HTML ফাইল নিন' বাটনে চাপুন..."></textarea>
 
       <div class="settings-grid">
         <div class="setting-box">
-          <label for="scrollSecInput">স্ক্রল/ভিডিও সময় (সেকেন্ড)</label>
-          <input type="number" id="scrollSecInput" value="14" min="4" max="90" step="1">
+          <label for="scrollSecInput">ভিডিও ও অটো-স্ক্রল সময় (সেকেন্ড)</label>
+          <input type="number" id="scrollSecInput" value="12" min="4" max="60" step="1">
         </div>
         <div class="setting-box">
           <label for="fpsSelect">ফ্রেম রেট (FPS)</label>
           <select id="fpsSelect">
-            <option value="30" selected>30 FPS (হাই কোয়ালিটি)</option>
-            <option value="24">24 FPS (স্মুথ)</option>
-          </select>
-        </div>
-        <div class="setting-box">
-          <label for="autoStopSelect">সময় শেষ হলে কী হবে?</label>
-          <select id="autoStopSelect">
-            <option value="yes" selected>নিজেই থেমে ডাউনলোড হবে</option>
-            <option value="no">আমি নিজে থামাব</option>
+            <option value="30" selected>30 FPS</option>
+            <option value="24">24 FPS</option>
           </select>
         </div>
       </div>
 
-      <span class="section-label">২. রেকর্ডিং ও ডাউনলোড</span>
+      <span class="section-label">২. প্রিভিউ ও অটো-স্ক্রল</span>
       <div class="controls-row">
-        <button type="button" id="startRecBtn" class="btn btn-rec" onclick="startRecording()">
-          রেকর্ড শুরু করুন (9:16)
+        <button type="button" class="btn btn-dark" onclick="startSmoothAutoScroll()">
+          অটো-স্ক্রল দেখুন
         </button>
         <button type="button" id="stopRecBtn" class="btn btn-stop" onclick="stopRecording()" disabled>
-          থামুন ও ডাউনলোড করুন
-        </button>
-        <button type="button" class="btn btn-dark" onclick="startSmoothAutoScroll()">
-          শুধু অটো-স্ক্রল দেখুন
+          এখনই থামিয়ে ডাউনলোড করুন
         </button>
       </div>
 
       <div id="statusBox" class="status-bar">
-        প্রস্তুত: HTML কোড/ফাইল লোড করে 'রেকর্ড শুরু করুন'-এ চাপুন এবং ব্রাউজার পপ-আপে এই ট্যাব/উইন্ডোটি সিলেক্ট করে Share দিন।
+        প্রস্তুত: HTML লোড করে ডানপাশের 9:16 ফ্রেমের নিচে "9:16 ভিডিও তৈরি ও ডাউনলোড করুন" বাটনে চাপুন।
       </div>
     </section>
 
     <section class="preview-col">
       <div class="phone-9x16-stage" id="captureStage">
         <div id="recBadge" class="rec-badge">
-          <span class="rec-dot"></span> REC
+          <span class="rec-dot"></span> 9:16 REC
         </div>
         <iframe id="previewFrame" sandbox="allow-scripts allow-same-origin allow-forms allow-popups"></iframe>
+      </div>
+
+      <div class="download-bar">
+        <button type="button" id="start9x16Btn" class="btn btn-rec" style="width:100%" onclick="startDirect9x16Download()">
+          9:16 ভিডিও তৈরি ও ডাউনলোড করুন
+        </button>
       </div>
     </section>
   </main>
 
+<canvas id="exportCanvas" width="1080" height="1920" style="display:none"></canvas>
+
 <script>
-let mediaRecorder = null;
+let canvasRecorder = null;
 let recordedChunks = [];
-let activeStream = null;
 let autoScrollTimer = null;
-let autoStopTimeout = null;
+let captureLoopTimer = null;
+let autoStopTimer = null;
+let isRecording = false;
 
 function setStatus(msg) {
   document.getElementById('statusBox').textContent = msg;
@@ -361,15 +362,12 @@ function applyHtmlToStage() {
   }
   const frame = document.getElementById('previewFrame');
   frame.srcdoc = code;
-  setStatus('HTML পেজ 9:16 ফ্রেমে লোড হয়েছে। অ্যানিমেশন ও লেআউট দেখে রেকর্ড শুরু করতে পারেন।');
+  setStatus('HTML পেজ 9:16 ফ্রেমে লোড হয়েছে। নিচের বাটনে চাপলেই 9:16 ভিডিও তৈরি ও ডাউনলোড হবে।');
 }
 
 function clearStage() {
+  stopRecording();
   stopAutoScroll();
-  if (autoStopTimeout) {
-    clearTimeout(autoStopTimeout);
-    autoStopTimeout = null;
-  }
   document.getElementById('htmlCodeInput').value = '';
   document.getElementById('previewFrame').srcdoc = '';
   setStatus('ক্লিয়ার করা হয়েছে।');
@@ -382,18 +380,17 @@ function stopAutoScroll() {
   }
 }
 
-function startSmoothAutoScroll(onComplete) {
+function startSmoothAutoScroll() {
   stopAutoScroll();
   const frame = document.getElementById('previewFrame');
   const doc = frame.contentDocument || (frame.contentWindow && frame.contentWindow.document);
   const win = frame.contentWindow;
-  if (!doc || !win) {
-    if (typeof onComplete === 'function') onComplete();
-    return;
-  }
+  if (!doc || !win) return;
 
-  const durationSec = Math.max(4, Number(document.getElementById('scrollSecInput').value) || 14);
+  const durationSec = Math.max(4, Number(document.getElementById('scrollSecInput').value) || 12);
   const maxScroll = Math.max(0, (doc.documentElement.scrollHeight || doc.body.scrollHeight || 0) - frame.clientHeight);
+  if (maxScroll <= 0) return;
+
   const startTime = performance.now();
   const totalMs = durationSec * 1000;
 
@@ -401,14 +398,11 @@ function startSmoothAutoScroll(onComplete) {
     const elapsed = now - startTime;
     const t = Math.min(1, elapsed / totalMs);
     const ease = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
-    if (maxScroll > 0) {
-      win.scrollTo(0, maxScroll * ease);
-    }
+    win.scrollTo(0, maxScroll * ease);
     if (t < 1) {
       autoScrollTimer = requestAnimationFrame(step);
     } else {
       autoScrollTimer = null;
-      if (typeof onComplete === 'function') onComplete();
     }
   }
 
@@ -416,101 +410,158 @@ function startSmoothAutoScroll(onComplete) {
   autoScrollTimer = requestAnimationFrame(step);
 }
 
-async function startRecording() {
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
-    setStatus('এই ব্রাউজারে স্ক্রিন/ট্যাব ক্যাপচার সাপোর্ট করছে না। Chrome বা Edge ব্যবহার করুন।');
-    return;
-  }
+function paint9x16FrameToCanvas() {
+  const canvas = document.getElementById('exportCanvas');
+  const ctx = canvas.getContext('2d');
+  const frame = document.getElementById('previewFrame');
+  const doc = frame.contentDocument || (frame.contentWindow && frame.contentWindow.document);
+
+  ctx.fillStyle = '#030305';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  if (!doc || !doc.body) return;
+
+  // পেজের বর্তমান ভিজ্যুয়াল কন্টেন্টকে 9:16 (1080x1920) ক্যানভাসে আঁকার চেষ্টা
+  const scrollY = (frame.contentWindow && frame.contentWindow.scrollY) || 0;
+  const stageW = frame.clientWidth || 360;
+  const stageH = frame.clientHeight || 640;
 
   try {
-    const fps = Number(document.getElementById('fpsSelect').value) || 30;
-    const durationSec = Math.max(4, Number(document.getElementById('scrollSecInput').value) || 14);
-    const autoStop = document.getElementById('autoStopSelect').value === 'yes';
-
-    activeStream = await navigator.mediaDevices.getDisplayMedia({
-      video: { frameRate: { ideal: fps, max: fps } },
-      audio: false
-    });
-
-    recordedChunks = [];
-    const preferredTypes = [
-      'video/webm;codecs=vp9',
-      'video/webm;codecs=vp8',
-      'video/webm',
-      'video/mp4'
-    ];
-    const mimeType = preferredTypes.find(t => MediaRecorder.isTypeSupported(t)) || '';
-
-    mediaRecorder = mimeType
-      ? new MediaRecorder(activeStream, { mimeType, videoBitsPerSecond: 8000000 })
-      : new MediaRecorder(activeStream, { videoBitsPerSecond: 8000000 });
-
-    mediaRecorder.ondataavailable = (ev) => {
-      if (ev.data && ev.data.size > 0) {
-        recordedChunks.push(ev.data);
-      }
+    const htmlClone = doc.documentElement.cloneNode(true);
+    const serialized = new XMLSerializer().serializeToString(htmlClone);
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${stageW}" height="${stageH}">
+      <foreignObject width="100%" height="100%">
+        <div xmlns="http://www.w3.org/1999/xhtml" style="width:${stageW}px;height:${stageH}px;overflow:hidden;transform:translateY(-${scrollY}px);">
+          ${serialized}
+        </div>
+      </foreignObject>
+    </svg>`;
+    const img = new Image();
+    const svgBlob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(svgBlob);
+    img.onload = () => {
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      URL.revokeObjectURL(url);
     };
-
-    mediaRecorder.onstop = () => {
-      stopAutoScroll();
-      if (autoStopTimeout) {
-        clearTimeout(autoStopTimeout);
-        autoStopTimeout = null;
-      }
-      document.getElementById('recBadge').classList.remove('active');
-      document.getElementById('startRecBtn').disabled = false;
-      document.getElementById('stopRecBtn').disabled = true;
-
-      if (activeStream) {
-        activeStream.getTracks().forEach(tr => tr.stop());
-        activeStream = null;
-      }
-
-      if (recordedChunks.length > 0) {
-        const finalType = mimeType || 'video/webm';
-        const ext = finalType.includes('mp4') ? 'mp4' : 'webm';
-        const blob = new Blob(recordedChunks, { type: finalType });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `rorraxy-9x16.${ext}`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 4000);
-        setStatus(`ভিডিও ডাউনলোড শুরু হয়েছে: rorraxy-9x16.${ext}`);
-      } else {
-        setStatus('কোনো ভিডিও ডেটা ক্যাপচার হয়নি।');
-      }
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
     };
-
-    mediaRecorder.start(250);
-    document.getElementById('recBadge').classList.add('active');
-    document.getElementById('startRecBtn').disabled = true;
-    document.getElementById('stopRecBtn').disabled = false;
-
-    if (autoStop) {
-      setStatus(`রেকর্ডিং চলছে (${durationSec} সেকেন্ড)... সময় শেষ হলে নিজে থেকেই ডাউনলোড শুরু হবে।`);
-      autoStopTimeout = setTimeout(() => {
-        stopRecording();
-      }, durationSec * 1000 + 400);
-      startSmoothAutoScroll();
-    } else {
-      setStatus('রেকর্ডিং চলছে... শেষ হলে "থামুন ও ডাউনলোড করুন" চাপুন।');
-      startSmoothAutoScroll();
-    }
-  } catch (err) {
-    setStatus('রেকর্ডিং বাতিল বা অনুমোদন পাওয়া যায়নি।');
+    img.src = url;
+  } catch (e) {
+    // এক্সটার্নাল রিসোর্স বা সিকিউরিটি ব্লকের কারণে foreignObject আঁকা না গেলে ব্যাকগ্রাউন্ড বজায় রাখে
   }
 }
 
-function stopRecording() {
-  if (autoStopTimeout) {
-    clearTimeout(autoStopTimeout);
-    autoStopTimeout = null;
+function startDirect9x16Download() {
+  if (isRecording) return;
+  const code = document.getElementById('htmlCodeInput').value.trim();
+  if (!code) {
+    setStatus('আগে HTML কোড পেস্ট করুন বা ফাইল আপলোড করে "9:16 ফ্রেমে লোড করুন" চাপুন।');
+    return;
   }
-  if (mediaRecorder && mediaRecorder.state !== 'inactive') {
-    mediaRecorder.stop();
+
+  const canvas = document.getElementById('exportCanvas');
+  if (!canvas.captureStream || typeof MediaRecorder === 'undefined') {
+    setStatus('এই ব্রাউজারে সরাসরি Canvas ভিডিও রেকর্ডিং সাপোর্ট করছে না।');
+    return;
+  }
+
+  const fps = Number(document.getElementById('fpsSelect').value) || 30;
+  const durationSec = Math.max(4, Number(document.getElementById('scrollSecInput').value) || 12);
+  const stream = canvas.captureStream(fps);
+
+  recordedChunks = [];
+  const preferredTypes = [
+    'video/webm;codecs=vp9',
+    'video/webm;codecs=vp8',
+    'video/webm',
+    'video/mp4'
+  ];
+  const mimeType = preferredTypes.find(t => MediaRecorder.isTypeSupported(t)) || '';
+
+  try {
+    canvasRecorder = mimeType
+      ? new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 8000000 })
+      : new MediaRecorder(stream, { videoBitsPerSecond: 8000000 });
+  } catch (err) {
+    setStatus('MediaRecorder শুরু করা যায়নি।');
+    return;
+  }
+
+  canvasRecorder.ondataavailable = (ev) => {
+    if (ev.data && ev.data.size > 0) {
+      recordedChunks.push(ev.data);
+    }
+  };
+
+  canvasRecorder.onstop = () => {
+    isRecording = false;
+    stopAutoScroll();
+    if (captureLoopTimer) {
+      clearInterval(captureLoopTimer);
+      captureLoopTimer = null;
+    }
+    if (autoStopTimer) {
+      clearTimeout(autoStopTimer);
+      autoStopTimer = null;
+    }
+    document.getElementById('recBadge').classList.remove('active');
+    document.getElementById('start9x16Btn').disabled = false;
+    document.getElementById('stopRecBtn').disabled = true;
+
+    stream.getTracks().forEach(tr => tr.stop());
+
+    if (recordedChunks.length > 0) {
+      const finalType = mimeType || 'video/webm';
+      const ext = finalType.includes('mp4') ? 'mp4' : 'webm';
+      const blob = new Blob(recordedChunks, { type: finalType });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `rorraxy-9x16.${ext}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      setStatus(`9:16 ভিডিও ডাউনলোড শুরু হয়েছে: rorraxy-9x16.${ext}`);
+    } else {
+      setStatus('ভিডিও ফ্রেম ক্যাপচার করা যায়নি।');
+    }
+  };
+
+  isRecording = true;
+  document.getElementById('recBadge').classList.add('active');
+  document.getElementById('start9x16Btn').disabled = true;
+  document.getElementById('stopRecBtn').disabled = false;
+  setStatus(`9:16 (${durationSec}s) ভিডিও তৈরি হচ্ছে... কোনো স্ক্রিন-শেয়ার পপ-আপ ছাড়াই ডাউনলোড হবে।`);
+
+  canvasRecorder.start(250);
+  startSmoothAutoScroll();
+
+  const intervalMs = Math.max(25, Math.round(1000 / fps));
+  captureLoopTimer = setInterval(paint9x16FrameToCanvas, intervalMs);
+
+  autoStopTimer = setTimeout(() => {
+    stopRecording();
+  }, durationSec * 1000 + 300);
+}
+
+function stopRecording() {
+  if (autoStopTimer) {
+    clearTimeout(autoStopTimer);
+    autoStopTimer = null;
+  }
+  if (captureLoopTimer) {
+    clearInterval(captureLoopTimer);
+    captureLoopTimer = null;
+  }
+  if (canvasRecorder && canvasRecorder.state !== 'inactive') {
+    canvasRecorder.stop();
+  } else {
+    isRecording = false;
+    document.getElementById('recBadge').classList.remove('active');
+    document.getElementById('start9x16Btn').disabled = false;
+    document.getElementById('stopRecBtn').disabled = true;
   }
 }
 </script>
