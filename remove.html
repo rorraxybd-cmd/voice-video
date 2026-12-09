@@ -1,0 +1,253 @@
+# ==============================================================================
+# ধাপ ১: শুধুমাত্র ব্যাকগ্রাউন্ড রিমুভার (Standalone Background Remover - Colab)
+# আপলোড করা ছবির ব্যাকগ্রাউন্ড রিমুভ করে স্বচ্ছ ও ট্রিমড PNG ডাউনলোড করবে।
+# ==============================================================================
+
+!pip install -q rembg onnxruntime Pillow
+from io import BytesIO
+import io
+import os
+import numpy as np
+from PIL import Image, ImageChops, ImageFilter
+from rembg import new_session, remove
+from google.colab import files
+
+
+def trim_transparent_padding(img: Image.Image, pad: int = 16) -> Image.Image:
+    """
+    স্বচ্ছ পিক্সেলের বাইরের বাড়তি অংশ ছেঁটে (crop) ছবির চারপাশে সামান্য মার্জিন রাখে।
+    """
+    try:
+        rgba = img.convert("RGBA")
+        bbox = rgba.getbbox()
+        if not bbox:
+            return rgba
+
+        w, h = rgba.size
+        left = max(0, bbox[0] - pad)
+        top = max(0, bbox[1] - pad)
+        right = min(w, bbox[2] + pad)
+        bottom = min(h, bbox[3] + pad)
+        return rgba.crop((left, top, right, bottom))
+    except Exception as e:
+        print(f"Trim warning: {e}")
+        return img.convert("RGBA")
+
+
+def apply_greenscreen_chroma_key(
+    rgb_arr: np.ndarray,
+    alpha_arr: np.ndarray,
+    green_threshold: float = 20.0,
+    min_green_val: float = 32.0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    সবুজ কাপড়ের ব্যাকগ্রাউন্ড (ভাঁজ ও ছায়াসহ) শনাক্ত করে আলফা মাস্ক পরিষ্কার করে এবং
+    চুল, আঙুল ও কিনারার সবুজ রঙের আভা (green spill) কমিয়ে দেয়।
+    """
+    try:
+        r = rgb_arr[:, :, 0].astype(np.float32)
+        g = rgb_arr[:, :, 1].astype(np.float32)
+        b = rgb_arr[:, :, 2].astype(np.float32)
+        a = alpha_arr.astype(np.float32)
+
+        h, w = g.shape
+        rb_max = np.maximum(r, b)
+        green_excess = g - rb_max
+
+        # নিচের দিকে (যেমন কাঠের টেবিল/প্রোডাক্টের অংশে) অতিরিক্ত সবুজ কাটার ঝুঁকি কমানো
+        y_coords = np.arange(h, dtype=np.float32)[:, None]
+        lower_table_zone = y_coords > (h * 0.72)
+
+        eff_threshold = np.where(lower_table_zone, green_threshold + 16.0, green_threshold)
+        eff_min_green = np.where(lower_table_zone, min_green_val + 24.0, min_green_val)
+
+        # সবুজ কাপড়ের পিক্সেল ও আধা-সবুজ কিনারা চিহ্নিত করা
+        is_strong_green = (green_excess > eff_threshold) & (g > eff_min_green)
+        is_soft_green_edge = (green_excess > 6.0) & (green_excess <= eff_threshold) & (g > 28.0)
+
+        # শক্ত সবুজ ব্যাকগ্রাউন্ড অংশ স্বচ্ছ করা
+        a = np.where(is_strong_green, 0.0, a)
+
+        # সফট সবুজ কিনারায় সবুজের মাত্রা অনুযায়ী আলফা কমানো
+        denom = np.maximum(1.0, eff_threshold - 6.0)
+        soft_factor = np.clip(1.0 - ((green_excess - 6.0) / denom), 0.0, 1.0)
+        a = np.where(is_soft_green_edge, a * soft_factor, a)
+
+        # Green Spill Removal: কিনারা ও চুল/হাতের চারপাশে সবুজ আভা কমিয়ে স্বাভাবিক টোনে আনা
+        spill_mask = g > rb_max
+        # ত্বকের (মুখ/হাত) ওপর সবুজ কাপড়ের প্রতিফলন কমাতে আলাদা মাত্রায় সবুজ আভা প্রশমন
+        skin_like = (r > 48.0) & (g > 45.0) & (b > 30.0) & ((r - b) > -20.0) & (green_excess > 1.5)
+        spill_keep = np.where(lower_table_zone, 0.22, 0.04)
+        spill_keep = np.where(skin_like, 0.0, spill_keep)
+        g_decontaminated = np.where(spill_mask, rb_max + np.maximum(0.0, green_excess * spill_keep), g)
+
+        out_rgb = np.stack(
+            [
+                np.clip(r, 0, 255).astype(np.uint8),
+                np.clip(g_decontaminated, 0, 255).astype(np.uint8),
+                np.clip(b, 0, 255).astype(np.uint8),
+            ],
+            axis=-1,
+        )
+        out_alpha = np.clip(a, 0, 255).astype(np.uint8)
+        return out_rgb, out_alpha
+    except Exception as e:
+        print(f"Green screen chroma key warning: {e}")
+        return rgb_arr, alpha_arr
+
+
+def refine_hair_and_edges(
+    rgba_img: Image.Image,
+    soft_bottom_fade: bool = True,
+    dark_bg_blend: bool = True,
+    greenscreen_mode: bool = True,
+) -> Image.Image:
+    """
+    চুল ও সূক্ষ্ম কিনারা আরও পরিষ্কার ও মসৃণ করার জন্য আলফা চ্যানেল রিফাইন করে,
+    সবুজ কাপড়ের spill দূর করে এবং কালো ব্যাকগ্রাউন্ডের সাথে মানানসই করে।
+    """
+    try:
+        rgba = rgba_img.convert("RGBA")
+        arr = np.array(rgba, dtype=np.uint8)
+        rgb = arr[:, :, :3]
+        alpha = arr[:, :, 3]
+
+        if greenscreen_mode:
+            rgb, alpha = apply_greenscreen_chroma_key(rgb, alpha)
+
+        r = Image.fromarray(rgb[:, :, 0], mode="L")
+        g = Image.fromarray(rgb[:, :, 1], mode="L")
+        b = Image.fromarray(rgb[:, :, 2], mode="L")
+        a = Image.fromarray(alpha, mode="L")
+
+        # আলফা চ্যানেলের সূক্ষ্ম জঞ্জাল দূর করতে সামান্য স্মুথিং
+        a_smooth = a.filter(ImageFilter.GaussianBlur(radius=0.55))
+
+        # কালো ব্যাকগ্রাউন্ডে বসালে কিনারার উজ্জ্বল/সাদা আভা (spill) কমাতে আলফা ও কিনারা সামঞ্জস্য
+        if dark_bg_blend:
+            a_vals = list(a_smooth.getdata())
+            edge_mask_vals = [
+                255 if (10 < val < 245) else 0 for val in a_vals
+            ]
+            edge_mask = Image.new("L", rgba.size)
+            edge_mask.putdata(edge_mask_vals)
+            edge_mask = edge_mask.filter(ImageFilter.GaussianBlur(radius=1.1))
+
+            r_dark = ImageChops.multiply(r, Image.new("L", rgba.size, 215))
+            g_dark = ImageChops.multiply(g, Image.new("L", rgba.size, 210))
+            b_dark = ImageChops.multiply(b, Image.new("L", rgba.size, 215))
+
+            r = Image.composite(r_dark, r, edge_mask)
+            g = Image.composite(g_dark, g, edge_mask)
+            b = Image.composite(b_dark, b, edge_mask)
+
+            a_smooth = a_smooth.point(lambda p: 0 if p < 14 else p)
+
+        # নিচের দিকে খুব হার্ড কাট থাকলে হালকা সফট ব্লেন্ড (ঐচ্ছিক)
+        if soft_bottom_fade and rgba.height > 80:
+            fade_h = min(48, rgba.height // 10)
+            a_arr = np.array(a_smooth, dtype=np.float32)
+            h = a_arr.shape[0]
+            for y in range(h - fade_h, h):
+                factor = max(0.0, (h - y) / float(fade_h))
+                a_arr[y, :] *= factor
+            a_smooth = Image.fromarray(np.clip(a_arr, 0, 255).astype(np.uint8), mode="L")
+
+        return Image.merge("RGBA", (r, g, b, a_smooth))
+    except Exception as e:
+        print(f"Edge refinement warning: {e}")
+        return rgba_img.convert("RGBA")
+
+
+def remove_bg_with_best_model(input_image: Image.Image) -> Image.Image:
+    """
+    Google Colab-এর মেমোরি ও গতি ঠিক রেখে দ্রুত ও পরিষ্কার কাটআউটের জন্য
+    isnet-general-use এবং u2net_human_seg মডেল ব্যবহার করে।
+    """
+    img_byte_arr = BytesIO()
+    # খুব বড় ছবি হলে মেমোরি সাশ্রয়ে সর্বোচ্চ 1600px এ রিসাইজ করা (আকার ও ডিটেইল ঠিক রেখে)
+    max_side = 1600
+    w, h = input_image.size
+    if max(w, h) > max_side:
+        scale = max_side / float(max(w, h))
+        input_image = input_image.resize(
+            (max(1, int(w * scale)), max(1, int(h * scale))),
+            Image.Resampling.LANCZOS,
+        )
+
+    input_image.convert("RGB").save(img_byte_arr, format="PNG")
+    img_bytes = img_byte_arr.getvalue()
+
+    # Colab-এ RAM সাশ্রয় ও দ্রুত রেজাল্টের জন্য হালকা ও কার্যকর মডেলগুলো আগে রাখা হয়েছে
+    candidate_models = ["isnet-general-use", "u2net_human_seg", "u2net"]
+
+    for model_name in candidate_models:
+        try:
+            print(f"মডেল লোড হচ্ছে: {model_name}...")
+            session = new_session(model_name)
+            result_bytes = remove(
+                img_bytes,
+                session=session,
+                alpha_matting=True,
+                alpha_matting_foreground_threshold=235,
+                alpha_matting_background_threshold=15,
+                alpha_matting_erode_size=8,
+            )
+            return Image.open(BytesIO(result_bytes)).convert("RGBA")
+        except Exception as model_err:
+            print(f"{model_name} মডেলে সমস্যা হয়েছে, পরবর্তী মডেলে যাওয়া হচ্ছে: {model_err}")
+
+    # শেষ অবলম্বন হিসেবে ডিফল্ট remove
+    return remove(input_image.convert("RGBA")).convert("RGBA")
+
+
+def run_bg_remover(
+    margin_pad: int = 16,
+    soft_bottom_fade: bool = True,
+    dark_bg_blend: bool = True,
+    greenscreen_mode: bool = True,
+) -> None:
+    """
+    কোলাব থেকে ছবি আপলোড নিয়ে চুল ও কিনারা নিখুঁত রেখে ব্যাকগ্রাউন্ড রিমুভ করে এবং PNG ডাউনলোড করে।
+    """
+    try:
+        print("ব্যাকগ্রাউন্ড রিমুভ করার জন্য ছবি আপলোড করুন (JPG / PNG / WEBP)...")
+        uploaded = files.upload()
+
+        if not uploaded:
+            print("কোনো ফাইল নির্বাচন করা হয়নি। আবার রান করে ছবি সিলেক্ট করুন।")
+            return
+
+        for filename, file_bytes in uploaded.items():
+            print(f"\nপ্রসেসিং চলছে: {filename}")
+            input_image = Image.open(io.BytesIO(file_bytes))
+
+            # উন্নত মডেল ও alpha matting দিয়ে ব্যাকগ্রাউন্ড রিমুভ করা
+            removed_image = remove_bg_with_best_model(input_image)
+
+            # সবুজ কাপড়ের লজিক, চুল ও কিনারার রিফাইনমেন্ট (কালো ব্যাকগ্রাউন্ড ম্যাচিংসহ)
+            refined_image = refine_hair_and_edges(
+                removed_image,
+                soft_bottom_fade=soft_bottom_fade,
+                dark_bg_blend=dark_bg_blend,
+                greenscreen_mode=greenscreen_mode,
+            )
+
+            # বাড়তি স্বচ্ছ অংশ ছেঁটে পরিষ্কার ফ্রেম তৈরি করা
+            clean_image = trim_transparent_padding(refined_image, pad=margin_pad)
+
+            base_name, _ = os.path.splitext(filename)
+            output_filename = f"{base_name}_nobg.png"
+            output_path = f"/content/{output_filename}"
+
+            clean_image.save(output_path, format="PNG", optimize=True)
+            print(f"সম্পন্ন হয়েছে: {output_filename} ({clean_image.size[0]}x{clean_image.size[1]}px)")
+
+            files.download(output_path)
+
+    except Exception as e:
+        print(f"ব্যাকগ্রাউন্ড রিমুভ করার সময় সমস্যা হয়েছে: {e}")
+
+
+# Google Colab-এ সরাসরি চালানোর জন্য (সবুজ কাপড়ের ব্যাকগ্রাউন্ডের জন্য greenscreen_mode=True)
+run_bg_remover(margin_pad=16, soft_bottom_fade=True, dark_bg_blend=True, greenscreen_mode=True)
