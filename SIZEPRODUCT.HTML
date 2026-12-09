@@ -1,0 +1,263 @@
+# ==============================================================================
+# A4 প্রিন্ট ও PDF জেনারেটর (Custom Size to A4 300 DPI PDF - Google Colab)
+# যেকোনো ডিজাইন/লোগো আপলোড করে কাস্টম সাইজ (যেমন 18x18) সেট করলে
+# A4 সাইজের প্রিন্ট-রেডি PDF ও PNG তৈরি করে সরাসরি ডাউনলোড করবে।
+# ==============================================================================
+
+!pip install -q Pillow
+import io
+import math
+import os
+from PIL import Image, ImageOps
+from google.colab import files
+
+# ==============================================================================
+# ১. আপনার কাঙ্ক্ষিত সাইজ ও ইউনিট এখানে দিন (Edit target dimensions here)
+# ==============================================================================
+TARGET_WIDTH = 18.0       # প্রস্থ (যেমন 18)
+TARGET_HEIGHT = 18.0      # উচ্চতা (যেমন 18)
+UNIT = "in"               # "in" (ইঞ্চি), "cm" (সেন্টিমিটার), অথবা "mm" (মিলিমিটার)
+DPI = 300                 # প্রিন্ট কোয়ালিটির জন্য 300 DPI (স্ট্যান্ডার্ড)
+KEEP_ASPECT_RATIO = True  # True রাখলে ছবির আসল অনুপাত ঠিক রেখে প্রস্থ বা উচ্চতায় ফিট করবে
+ADD_CUT_GUIDES = True     # True রাখলে প্রিন্ট ও কাটিংয়ের সুবিধার জন্য হালকা বর্ডার/গাইড দেবে
+BLACK_AND_WHITE_MODE = True  # True রাখলে শুধু সাদা ও কালো (হাই-কন্ট্রাস্ট মোনোক্রোম) প্রিন্টে রূপান্তর করবে
+SAVE_PAPER_MODE = True    # True রাখলে কাগজ কম নষ্ট করতে অটো-ঘোরানো ও কম মার্জিন/টাইট লেআউট ব্যবহার করবে
+OVERLAP_JOIN_IN = 0.35    # উপর দিয়ে বসিয়ে নিখুঁতভাবে মিল করার জন্য ওভারল্যাপ/বাড়তি অংশ (ইঞ্চিতে)
+ENHANCE_SHARPNESS = True  # True রাখলে কনভার্ট করার সময় কালো ডিজাইনের কিনারা আরও শার্প ও পরিষ্কার করবে
+
+# স্ট্যান্ডার্ড A4 সাইজ (210mm x 297mm = 8.2677in x 11.6929in)
+A4_WIDTH_IN = 210.0 / 25.4
+A4_HEIGHT_IN = 297.0 / 25.4
+
+
+def to_inches(value: float, unit: str) -> float:
+    """প্রদত্ত ইউনিট (in / cm / mm)-কে ইঞ্চিতে রূপান্তর করে।"""
+    u = unit.strip().lower()
+    if u in ("in", "inch", "inches"):
+        return float(value)
+    if u in ("cm", "centimeter", "centimeters"):
+        return float(value) / 2.54
+    if u in ("mm", "millimeter", "millimeters"):
+        return float(value) / 25.4
+    raise ValueError(f"অসমর্থিত ইউনিট '{unit}'। অনুগ্রহ করে 'in', 'cm' অথবা 'mm' ব্যবহার করুন।")
+
+
+def make_a4_printable_pdf(
+    img: Image.Image,
+    target_w_in: float,
+    target_h_in: float,
+    dpi: int = 300,
+    keep_aspect: bool = True,
+    add_guides: bool = True,
+    black_and_white: bool = True,
+    save_paper: bool = True,
+) -> tuple[str, str, int]:
+    """
+    টার্গেট সাইজ অনুযায়ী ডিজাইনকে রিসাইজ করে A4 সাইজ (300 DPI)-এর এক বা একাধিক
+    পেইজে সাজিয়ে প্রিন্ট-রেডি PDF ও প্রিভিউ PNG তৈরি করে। কাগজ কম নষ্ট করতে
+    প্রয়োজনে অটো-ঘোরানো ও মার্জিন অপ্টিমাইজেশন ব্যবহার করে।
+    """
+    src_rgb = img.convert("RGB")
+    src_w, src_h = src_rgb.size
+
+    # কালো রঙকেই মূল ডিজাইন হিসেবে ধরে (সাদা = ফাঁকা ব্যাকগ্রাউন্ড) কাজ করার লজিক
+    gray_for_design = ImageOps.grayscale(src_rgb)
+    # যেসব পিক্সেল সাদার চেয়ে গাঢ় (যেমন < 235), সেগুলোকে মূল কালো ডিজাইন হিসেবে চিহ্নিত করা
+    black_design_mask = gray_for_design.point(lambda p: 255 if p < 235 else 0, mode="L")
+    design_bbox = black_design_mask.getbbox()
+
+    if save_paper and design_bbox:
+        crop_w = design_bbox[2] - design_bbox[0]
+        crop_h = design_bbox[3] - design_bbox[1]
+        if crop_w > 10 and crop_h > 10 and (crop_w * crop_h) < (src_w * src_h * 0.96):
+            # কালো ডিজাইনের চারপাশে সামান্য প্রিন্ট/কাট মার্জিন রেখে সাদা ফাঁকা জায়গা কমানো
+            pad_px = max(4, int(round(0.05 * dpi)))
+            x0 = max(0, design_bbox[0] - pad_px)
+            y0 = max(0, design_bbox[1] - pad_px)
+            x1 = min(src_w, design_bbox[2] + pad_px)
+            y1 = min(src_h, design_bbox[3] + pad_px)
+            src_rgb = src_rgb.crop((x0, y0, x1, y1))
+            src_w, src_h = src_rgb.size
+            gray_for_design = ImageOps.grayscale(src_rgb)
+
+    if black_and_white:
+        # কালো ডিজাইন আরও স্পষ্ট ও গভীর কালো এবং সাদা অংশ পরিষ্কার রাখতে কন্ট্রাস্ট সামঞ্জস্য
+        contrasted_gray = ImageOps.autocontrast(gray_for_design, cutoff=1)
+        if ENHANCE_SHARPNESS:
+            # কনভার্ট করার সময় সূক্ষ্ম এজ ও প্যাটার্ন শার্প রাখতে UnsharpMask প্রয়োগ
+            from PIL import ImageFilter
+            contrasted_gray = contrasted_gray.filter(
+                ImageFilter.UnsharpMask(radius=1.2, percent=140, threshold=3)
+            )
+        # হালকা ধূসর ময়লা/ছায়া দূর করে সাদা পরিষ্কার ও কালো ডিজাইন শার্প রাখা
+        src_rgb = contrasted_gray.point(
+            lambda p: 0 if p < 135 else (255 if p > 215 else p)
+        ).convert("RGB")
+    elif ENHANCE_SHARPNESS:
+        from PIL import ImageFilter
+        src_rgb = src_rgb.filter(ImageFilter.UnsharpMask(radius=1.0, percent=120, threshold=3))
+
+    req_w_px = max(1, int(round(target_w_in * dpi)))
+    req_h_px = max(1, int(round(target_h_in * dpi)))
+
+    if keep_aspect:
+        scale = min(req_w_px / float(src_w), req_h_px / float(src_h))
+        final_w_px = max(1, int(round(src_w * scale)))
+        final_h_px = max(1, int(round(src_h * scale)))
+    else:
+        final_w_px = req_w_px
+        final_h_px = req_h_px
+
+    # বড় প্রিন্ট সাইজের তুলনায় মূল ছবির রেজোলিউশন কম হলে সতর্কবার্তা দেখানো
+    eff_dpi_w = src_w / max(0.01, final_w_px / float(dpi))
+    eff_dpi_h = src_h / max(0.01, final_h_px / float(dpi))
+    min_eff_dpi = min(eff_dpi_w, eff_dpi_h)
+    if min_eff_dpi < 150:
+        print(
+            f"সতর্কতা: মূল ছবিটি {src_w}×{src_h} px হওয়ায় {final_w_px / dpi:.1f}\"×{final_h_px / dpi:.1f}\" সাইজে "
+            f"কার্যকর রেজোলিউশন ~{min_eff_dpi:.0f} DPI থাকবে। একদম শার্প প্রিন্টের জন্য আরও হাই-রেজোলিউশন ছবি দিলে ভালো হবে।"
+        )
+
+    print(f"টার্গেট প্রিন্ট সাইজ: {final_w_px / dpi:.2f}\" × {final_h_px / dpi:.2f}\" ({final_w_px}×{final_h_px} px @ {dpi} DPI)")
+
+    resized_design = src_rgb.resize((final_w_px, final_h_px), Image.Resampling.LANCZOS)
+    if ENHANCE_SHARPNESS:
+        # রিসাইজ করার পর প্রিন্ট কোয়ালিটি আরও শার্প রাখতে সূক্ষ্ম ফিনিশিং
+        from PIL import ImageFilter
+        resized_design = resized_design.filter(
+            ImageFilter.UnsharpMask(radius=0.8, percent=90, threshold=2)
+        )
+
+    # কাগজ কম নষ্ট করতে (SAVE_PAPER_MODE) A4 পেইজে কম পেইজ লাগলে 90 ডিগ্রি ঘোরানো যায় কি না দেখা
+    a4_w_px = int(round(A4_WIDTH_IN * dpi))
+    a4_h_px = int(round(A4_HEIGHT_IN * dpi))
+    margin_in = 0.08 if save_paper else 0.20
+    margin_px = int(round(margin_in * dpi))
+    printable_w = max(1, a4_w_px - (2 * margin_px))
+    printable_h = max(1, a4_h_px - (2 * margin_px))
+
+    # ওভারল্যাপ (overlap) থাকলে এক পেজ থেকে পরের পেজে সামান্য অংশ বাড়তি রাখা হয় যাতে
+    # জোড়া লাগানোর সময় দুই পেজের মাঝে সাদা গ্যাপ না থাকে
+    overlap_px = int(round(max(0.0, OVERLAP_JOIN_IN) * dpi))
+    if overlap_px >= printable_w // 2:
+        overlap_px = max(0, printable_w // 4)
+    if overlap_px >= printable_h // 2:
+        overlap_px = max(0, printable_h // 4)
+
+    step_x = max(1, printable_w - overlap_px)
+    step_y = max(1, printable_h - overlap_px)
+
+    def count_tiles(w_px: int, h_px: int) -> int:
+        sx = max(1, printable_w - overlap_px)
+        sy = max(1, printable_h - overlap_px)
+        c = 1 if w_px <= printable_w else 1 + math.ceil((w_px - printable_w) / float(sx))
+        r = 1 if h_px <= printable_h else 1 + math.ceil((h_px - printable_h) / float(sy))
+        return max(1, c) * max(1, r)
+
+    if save_paper and count_tiles(final_h_px, final_w_px) < count_tiles(final_w_px, final_h_px):
+        resized_design = resized_design.rotate(90, expand=True)
+        final_w_px, final_h_px = resized_design.size
+        print("কাগজ সাশ্রয়ের জন্য ডিজাইনটি ৯০° ঘুরিয়ে কম পেইজে সাজানো হয়েছে।")
+
+    if add_guides:
+        # প্রিন্ট ও কাটআউটের সুবিধার জন্য ১ পিক্সেলের সূক্ষ্ম গ্রে বর্ডার
+        resized_design = ImageOps.expand(resized_design, border=1, fill=(210, 210, 210))
+        final_w_px, final_h_px = resized_design.size
+
+    cols = 1 if final_w_px <= printable_w else 1 + math.ceil((final_w_px - printable_w) / float(step_x))
+    rows = 1 if final_h_px <= printable_h else 1 + math.ceil((final_h_px - printable_h) / float(step_y))
+    cols = max(1, cols)
+    rows = max(1, rows)
+
+    a4_pages: list[Image.Image] = []
+
+    for r_idx in range(rows):
+        for c_idx in range(cols):
+            # প্রতিটি A4 পেইজের জন্য সাদা প্রিন্ট ক্যানভাস
+            page = Image.new("RGB", (a4_w_px, a4_h_px), (255, 255, 255))
+
+            crop_x0 = c_idx * step_x
+            crop_y0 = r_idx * step_y
+            crop_x1 = min(final_w_px, crop_x0 + printable_w)
+            crop_y1 = min(final_h_px, crop_y0 + printable_h)
+
+            tile = resized_design.crop((crop_x0, crop_y0, crop_x1, crop_y1))
+            tile_w, tile_h = tile.size
+
+            # একক পেজে হলে মাঝখানে সেন্টার করা হয়; একাধিক পেজের গ্রিডে হলে
+            # প্রতিটি পেজে একই প্রান্ত (বাম ও উপর) থেকে সারিবদ্ধভাবে বসানো হয় যাতে
+            # দুই পাশে এলোমেলো গ্যাপ না থাকে এবং পরের পেজের ওভারল্যাপ দিয়ে সহজে মেলানো যায়।
+            if cols == 1 and rows == 1:
+                paste_x = margin_px + max(0, (printable_w - tile_w) // 2)
+                paste_y = margin_px + max(0, (printable_h - tile_h) // 2)
+            else:
+                paste_x = margin_px
+                paste_y = margin_px
+
+            page.paste(tile, (paste_x, paste_y))
+
+            a4_pages.append(page)
+
+    pdf_path = "/content/print_ready_A4.pdf"
+    preview_png_path = "/content/print_preview_A4_page1.png"
+
+    first_page = a4_pages[0]
+    first_page.save(preview_png_path, format="PNG", dpi=(dpi, dpi), optimize=True)
+
+    if len(a4_pages) == 1:
+        first_page.save(pdf_path, format="PDF", resolution=float(dpi))
+    else:
+        first_page.save(
+            pdf_path,
+            format="PDF",
+            resolution=float(dpi),
+            save_all=True,
+            append_images=a4_pages[1:],
+        )
+
+    return pdf_path, preview_png_path, len(a4_pages)
+
+
+def run_a4_print_generator() -> None:
+    """কোলাব থেকে ছবি আপলোড নিয়ে কাস্টম সাইজে A4 প্রিন্ট PDF তৈরি ও ডাউনলোড করে।"""
+    try:
+        target_w_in = to_inches(TARGET_WIDTH, UNIT)
+        target_h_in = to_inches(TARGET_HEIGHT, UNIT)
+
+        print("প্রিন্ট করার জন্য আপনার ছবি/লোগো আপলোড করুন (JPG / PNG / WEBP)...")
+        uploaded = files.upload()
+
+        if not uploaded:
+            print("কোনো ফাইল নির্বাচন করা হয়নি। আবার রান করে ছবি সিলেক্ট করুন।")
+            return
+
+        filename = next(iter(uploaded.keys()))
+        file_bytes = uploaded[filename]
+        input_img = Image.open(io.BytesIO(file_bytes))
+
+        pdf_path, preview_png_path, total_pages = make_a4_printable_pdf(
+            img=input_img,
+            target_w_in=target_w_in,
+            target_h_in=target_h_in,
+            dpi=DPI,
+            keep_aspect=KEEP_ASPECT_RATIO,
+            add_guides=ADD_CUT_GUIDES,
+            black_and_white=BLACK_AND_WHITE_MODE,
+            save_paper=SAVE_PAPER_MODE,
+        )
+
+        base_name, _ = os.path.splitext(filename)
+        final_pdf_name = f"/content/{base_name}_{int(TARGET_WIDTH)}x{int(TARGET_HEIGHT)}{UNIT}_A4_Print.pdf"
+        os.replace(pdf_path, final_pdf_name)
+
+        print(f"সফলভাবে A4 প্রিন্ট PDF তৈরি হয়েছে! মোট A4 পেইজ: {total_pages}")
+        print("সরাসরি প্রিন্ট বা সেভ করার জন্য PDF ফাইলটি ডাউনলোড হচ্ছে...")
+
+        files.download(final_pdf_name)
+        files.download(preview_png_path)
+
+    except Exception as e:
+        print(f"A4 PDF তৈরি করার সময় সমস্যা হয়েছে: {e}")
+
+
+run_a4_print_generator()
