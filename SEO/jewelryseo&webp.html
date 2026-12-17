@@ -1,0 +1,335 @@
+!pip install -q pillow piexif
+
+import os
+import re
+import csv
+import json
+import hashlib
+import shutil
+import zipfile
+from datetime import datetime, timezone
+from PIL import Image, ImageOps
+import piexif
+from google.colab import files
+
+# ==========================================
+# BRAND, CREATOR & JEWELRY SEO SETTINGS
+# ==========================================
+BRAND_LOWER = "rorraxy"
+BRAND_UPPER = "RORRAXY"
+BRAND_BN = "রোর‍্যাক্সি"
+CREATOR_NAME = "mr masudar"
+SHOP_NAME = "rorraxy shop"
+CATEGORY = "jewelry"
+TOPICS = ["necklace", "ring", "earrings", "bracelet", "pendant"]
+
+KEYWORDS = [
+    "jewelry",
+    "jewellery",
+    "handmade jewelry",
+    "custom jewelry",
+    "necklace",
+    "ring",
+    "earrings",
+    "bracelet",
+    "pendant",
+    "fashion jewelry",
+    "gift jewelry",
+    "rorraxy",
+    "RORRAXY",
+    "রোর‍্যাক্সি",
+    "mr masudar",
+    "Mr Masudar",
+    "rorraxy shop"
+]
+
+# ==========================================
+# WEBP SPEED & KB OPTIMIZATION SETTINGS
+# ==========================================
+OUTPUT_FORMAT = "WEBP"      # Super-fast website & small KB file size
+TARGET_MAX_KB = 180         # Aim to keep each image under ~180 KB when possible
+MIN_QUALITY = 64            # Protects fine jewelry shine & detail sharpness
+START_QUALITY = 90          # High initial quality for crisp jewelry details
+MAX_WIDTH = 1400            # Max width in px for crisp web display without huge MB files
+
+# True = opens browser upload button automatically
+# False = reads files already placed in /content/upload_jewelry via Colab Files panel
+USE_BROWSER_UPLOAD = True
+
+UPLOAD_DIR = "/content/upload_jewelry"
+OUT_DIR = "/content/rorraxy_jewelry_webp_seo"
+ZIP_FILE = "/content/rorraxy_jewelry_webp_seo_pack.zip"
+
+
+def reset_dirs():
+    for folder in [UPLOAD_DIR, OUT_DIR]:
+        if os.path.exists(folder):
+            shutil.rmtree(folder)
+        os.makedirs(folder, exist_ok=True)
+    if os.path.exists(ZIP_FILE):
+        os.remove(ZIP_FILE)
+
+
+def slugify(text: str) -> str:
+    text = (text or "").lower()
+    text = re.sub(r"[^a-z0-9]+", "-", text)
+    text = re.sub(r"-+", "-", text).strip("-")
+    return text
+
+
+def sha256_file(filepath: str) -> str:
+    h = hashlib.sha256()
+    with open(filepath, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def make_exif_bytes(title: str, description: str, keywords_list: list) -> bytes:
+    kw_str = "; ".join(keywords_list)
+    year_now = datetime.now(timezone.utc).year
+    copyright_str = (
+        f"Copyright {year_now} {BRAND_LOWER} ({BRAND_UPPER} / {BRAND_BN}) by {CREATOR_NAME}. "
+        f"All Rights Reserved."
+    )
+    artist_str = f"{BRAND_LOWER} | {CREATOR_NAME} | {SHOP_NAME}"
+
+    def utf16(s: str):
+        return tuple(s.encode("utf-16le"))
+
+    ifd_0th = {
+        piexif.ImageIFD.ImageDescription: description.encode("utf-8", errors="ignore"),
+        piexif.ImageIFD.Artist: artist_str.encode("utf-8", errors="ignore"),
+        piexif.ImageIFD.Copyright: copyright_str.encode("utf-8", errors="ignore"),
+        piexif.ImageIFD.Software: f"{BRAND_LOWER} Jewelry SEO Engine by {CREATOR_NAME}".encode("utf-8", errors="ignore"),
+        piexif.ImageIFD.XPTitle: utf16(title),
+        piexif.ImageIFD.XPComment: utf16(description),
+        piexif.ImageIFD.XPAuthor: utf16(f"{BRAND_LOWER} - {CREATOR_NAME}"),
+        piexif.ImageIFD.XPKeywords: utf16(kw_str),
+        piexif.ImageIFD.XPSubject: utf16(
+            f"{CATEGORY} jewellery {BRAND_LOWER} {BRAND_UPPER} {BRAND_BN} {CREATOR_NAME}"
+        ),
+    }
+
+    ifd_exif = {
+        piexif.ExifIFD.UserComment: b"ASCII\x00\x00\x00" + description.encode("ascii", errors="ignore"),
+    }
+
+    exif_payload = {
+        "0th": ifd_0th,
+        "Exif": ifd_exif,
+        "GPS": {},
+        "1st": {},
+        "thumbnail": None,
+    }
+    return piexif.dump(exif_payload)
+
+
+def prepare_canvas(im: Image.Image) -> Image.Image:
+    im = ImageOps.exif_transpose(im)
+    if MAX_WIDTH and im.width > MAX_WIDTH:
+        new_h = max(1, int(im.height * (MAX_WIDTH / float(im.width))))
+        im = im.resize((MAX_WIDTH, new_h), Image.Resampling.LANCZOS)
+
+    if im.mode in ("RGBA", "LA"):
+        return im.convert("RGBA")
+    if im.mode == "P":
+        return im.convert("RGBA") if "transparency" in im.info else im.convert("RGB")
+    if im.mode != "RGB":
+        return im.convert("RGB")
+    return im
+
+
+def save_webp_under_kb(im: Image.Image, out_path: str, exif_bytes: bytes = None):
+    target_bytes = TARGET_MAX_KB * 1024
+    working_im = im.copy()
+    used_quality = START_QUALITY
+
+    for q in range(START_QUALITY, MIN_QUALITY - 1, -4):
+        used_quality = q
+        save_kwargs = {"format": "WEBP", "quality": q, "method": 6}
+        if exif_bytes and working_im.mode == "RGB":
+            save_kwargs["exif"] = exif_bytes
+        try:
+            working_im.save(out_path, **save_kwargs)
+        except Exception:
+            working_im.save(out_path, format="WEBP", quality=q, method=6)
+
+        if os.path.getsize(out_path) <= target_bytes:
+            return os.path.getsize(out_path), used_quality, working_im.size
+
+    new_w, new_h = working_im.size
+    for scale in [0.85, 0.72, 0.60]:
+        new_w = max(400, int(im.width * scale))
+        new_h = max(1, int(im.height * (new_w / float(im.width))))
+        resized = im.resize((new_w, new_h), Image.Resampling.LANCZOS)
+        save_kwargs = {"format": "WEBP", "quality": MIN_QUALITY, "method": 6}
+        if exif_bytes and resized.mode == "RGB":
+            save_kwargs["exif"] = exif_bytes
+        try:
+            resized.save(out_path, **save_kwargs)
+        except Exception:
+            resized.save(out_path, format="WEBP", quality=MIN_QUALITY, method=6)
+
+        if os.path.getsize(out_path) <= target_bytes:
+            return os.path.getsize(out_path), MIN_QUALITY, resized.size
+
+    return os.path.getsize(out_path), MIN_QUALITY, (new_w, new_h)
+
+
+def run_batch_jewelry_seo_webp():
+    reset_dirs()
+
+    if USE_BROWSER_UPLOAD:
+        print("Select your Jewelry images to upload...")
+        uploaded = files.upload()
+        if not uploaded:
+            print("No files uploaded. Set USE_BROWSER_UPLOAD = False to use /content/upload_jewelry.")
+            return
+        for fname, data in uploaded.items():
+            safe_name = os.path.basename(fname)
+            if safe_name:
+                with open(os.path.join(UPLOAD_DIR, safe_name), "wb") as f:
+                    f.write(data)
+    else:
+        print(f"Reading files from {UPLOAD_DIR}...")
+
+    valid_ext = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
+    all_files = []
+    for root, _, fnames in os.walk(UPLOAD_DIR):
+        for fn in sorted(fnames):
+            ext = os.path.splitext(fn)[1].lower()
+            if ext in valid_ext:
+                all_files.append(os.path.join(root, fn))
+
+    if not all_files:
+        print("No valid image files found.")
+        return
+
+    print(f"Found {len(all_files)} jewelry images. Converting to SEO-ready WEBP & copyright records...")
+
+    records = []
+    done = 0
+    timestamp_utc = datetime.now(timezone.utc).isoformat()
+    creator_slug = slugify(CREATOR_NAME)
+
+    for idx, src_path in enumerate(all_files, start=1):
+        try:
+            orig_name = os.path.basename(src_path)
+            orig_stem = os.path.splitext(orig_name)[0]
+            orig_size_kb = round(os.path.getsize(src_path) / 1024.0, 2)
+            orig_sha256 = sha256_file(src_path)
+
+            topic = TOPICS[(idx - 1) % len(TOPICS)]
+            topic_slug = slugify(topic)
+            stem_slug = slugify(orig_stem)
+
+            if stem_slug and not stem_slug.isdigit():
+                base_slug = f"jewelry-{topic_slug}-{stem_slug[:28]}-{BRAND_LOWER}-{creator_slug}-{idx:03d}"
+            else:
+                base_slug = f"jewelry-{topic_slug}-design-{BRAND_LOWER}-{creator_slug}-{idx:03d}"
+
+            out_name = f"{base_slug}.webp"
+            out_path = os.path.join(OUT_DIR, out_name)
+
+            title_val = f"{base_slug.replace('-', ' ').title()} | {BRAND_LOWER} ({CREATOR_NAME})"
+            desc_val = (
+                f"{BRAND_LOWER} ({BRAND_UPPER} / {BRAND_BN}) {CATEGORY} collection featuring {topic} designs, "
+                f"created by {CREATOR_NAME} for {SHOP_NAME}. Official copyright protected asset."
+            )
+            alt_val = (
+                f"{base_slug.replace('-', ' ')} - {CATEGORY}, {topic}, handmade jewelry by {BRAND_LOWER} and {CREATOR_NAME}"
+            )
+            bn_caption_val = (
+                f"{BRAND_BN} ({BRAND_LOWER}) জুয়েলারি কালেকশন — {CREATOR_NAME}।"
+            )
+
+            try:
+                exif_bytes = make_exif_bytes(title_val, desc_val, KEYWORDS)
+            except Exception:
+                exif_bytes = None
+
+            with Image.open(src_path) as im:
+                clean_im = prepare_canvas(im)
+                final_bytes, final_q, final_dims = save_webp_under_kb(clean_im, out_path, exif_bytes=exif_bytes)
+
+            out_size_kb = round(final_bytes / 1024.0, 2)
+            out_sha256 = sha256_file(out_path)
+
+            records.append({
+                "id": idx,
+                "brand_lower": BRAND_LOWER,
+                "brand_upper": BRAND_UPPER,
+                "brand_bn": BRAND_BN,
+                "creator": CREATOR_NAME,
+                "original_filename": orig_name,
+                "seo_filename": out_name,
+                "original_size_kb": orig_size_kb,
+                "webp_size_kb": out_size_kb,
+                "webp_quality": final_q,
+                "dimensions": f"{final_dims[0]}x{final_dims[1]}",
+                "alt_text": alt_val,
+                "bn_caption": bn_caption_val,
+                "description": desc_val,
+                "keywords": ", ".join(KEYWORDS),
+                "original_sha256": orig_sha256,
+                "seo_file_sha256": out_sha256,
+                "created_utc": timestamp_utc,
+            })
+
+            done += 1
+            if done % 20 == 0 or done == len(all_files):
+                print(f"Processed {done}/{len(all_files)} jewelry images.")
+
+        except Exception as err:
+            print(f"Skipped '{src_path}' due to error: {err}")
+
+    if done == 0:
+        print("No jewelry images could be processed.")
+        return
+
+    csv_path = os.path.join(OUT_DIR, "rorraxy_jewelry_seo_copyright_proof.csv")
+    json_path = os.path.join(OUT_DIR, "rorraxy_jewelry_seo_copyright_proof.json")
+
+    fieldnames = [
+        "id",
+        "brand_lower",
+        "brand_upper",
+        "brand_bn",
+        "creator",
+        "original_filename",
+        "seo_filename",
+        "original_size_kb",
+        "webp_size_kb",
+        "webp_quality",
+        "dimensions",
+        "alt_text",
+        "bn_caption",
+        "description",
+        "keywords",
+        "original_sha256",
+        "seo_file_sha256",
+        "created_utc",
+    ]
+
+    with open(csv_path, "w", newline="", encoding="utf-8-sig") as fcsv:
+        writer = csv.DictWriter(fcsv, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(records)
+
+    with open(json_path, "w", encoding="utf-8") as fjson:
+        json.dump(records, fjson, ensure_ascii=False, indent=2)
+
+    with zipfile.ZipFile(ZIP_FILE, "w", zipfile.ZIP_DEFLATED) as zf:
+        for root, _, fnames in os.walk(OUT_DIR):
+            for fn in sorted(fnames):
+                full_p = os.path.join(root, fn)
+                arc_p = os.path.join("rorraxy-jewelry-webp-seo", fn)
+                zf.write(full_p, arc_p)
+
+    avg_kb = round(sum(r["webp_size_kb"] for r in records) / len(records), 2)
+    print(f"Done! {done} WEBP jewelry images ready (Average size: {avg_kb} KB). Downloading {ZIP_FILE}...")
+    files.download(ZIP_FILE)
+
+
+run_batch_jewelry_seo_webp()
