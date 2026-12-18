@@ -1,205 +1,245 @@
-!apt-get -qq update && apt-get -qq install -y potrace
-!pip -q install pillow cairosvg
-
-import io
-import math
-import os
-import subprocess
-import zipfile
-import xml.etree.ElementTree as ET
-import cairosvg
-import cv2
-import numpy as np
+import io, math, os, zipfile
+import cv2, numpy as np
+from PIL import Image, ImageDraw, ImageFont
 from google.colab import files
-from PIL import Image, ImageDraw
+import ipywidgets as widgets
+from IPython.display import display
 
-# ==========================================
-# FINAL CONFIG (EDIT SIZES IN INCHES)
-# ==========================================
-SIZE_JOBS = [
-    {"name": "design_10in", "mode": "auto", "width_in": 10.0, "height_in": 10.0},
-    {"name": "design_15in", "mode": "auto", "width_in": 15.0, "height_in": 15.0},
-    {"name": "design_18in", "mode": "auto", "width_in": 18.0, "height_in": 18.0},
-    {"name": "design_20in", "mode": "auto", "width_in": 20.0, "height_in": 20.0},
-    {"name": "design_21in", "mode": "auto", "width_in": 21.0, "height_in": 21.0},
-    # Examples:
-    # {"name": "sq_18", "mode": "square", "size_in": 18.0},
-    # {"name": "rect_21x14", "mode": "rect", "width_in": 21.0, "height_in": 14.0},
-    # {"name": "tri_18", "mode": "triangle_eq", "side_in": 18.0},
-]
-
-BLACK_THRESHOLD = 240
-POTRACE_TURDSIZE = 0
-DILATE_PX = 0          # Set 1 only if very thin floral stems break
-DPI = 300
-
-A4_W_IN, A4_H_IN = 8.27, 11.69
-MARGIN_IN = 0.25
-OVERLAP_IN = 0.40
-OUTPUT_DIR = "rorraxy_a4_exports"
-ZIP_NAME = "rorraxy_a4_stencil_pdfs.zip"
-# ==========================================
-
-os.makedirs(OUTPUT_DIR, exist_ok=True)
+print("Upload your black design image (PNG/JPG):")
 uploaded = files.upload()
 if not uploaded:
     raise RuntimeError("No file uploaded.")
-
 fn = next(iter(uploaded))
+
 img = cv2.imread(fn, cv2.IMREAD_UNCHANGED)
 if img is None:
-    raise ValueError("Failed to read uploaded image.")
-
+    raise ValueError("Failed to load image.")
 if img.ndim == 3 and img.shape[2] == 4:
     alpha = img[:, :, 3:4].astype(np.float32) / 255.0
-    rgb = img[:, :, :3].astype(np.float32)
-    img = (rgb * alpha + 255.0 * (1.0 - alpha)).astype(np.uint8)
+    img = (img[:, :, :3].astype(np.float32) * alpha + 255.0 * (1.0 - alpha)).astype(np.uint8)
 elif img.ndim == 2:
     img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
 
 gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-mask = (gray < BLACK_THRESHOLD).astype(np.uint8) * 255
-coords = cv2.findNonZero(mask)
-if coords is None:
-    raise ValueError("No black design found.")
 
-x, y, w, h = cv2.boundingRect(coords)
-crop = mask[y:y + h, x:x + w]
+def get_font(size):
+    for p in [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    ]:
+        if os.path.exists(p):
+            return ImageFont.truetype(p, size)
+    return ImageFont.load_default()
 
-if DILATE_PX > 0:
-    kernel = np.ones((DILATE_PX * 2 + 1, DILATE_PX * 2 + 1), np.uint8)
-    crop = cv2.dilate(crop, kernel, iterations=1)
+def draw_dashed_line(draw, p1, p2, dash=18, gap=12, fill=(110, 110, 110), width=2):
+    x1, y1 = p1
+    x2, y2 = p2
+    length = math.hypot(x2 - x1, y2 - y1)
+    if length == 0:
+        return
+    dx, dy = (x2 - x1) / length, (y2 - y1) / length
+    dist = 0.0
+    while dist < length:
+        s = dist
+        e = min(dist + dash, length)
+        draw.line([(x1 + dx * s, y1 + dy * s), (x1 + dx * e, y1 + dy * e)], fill=fill, width=width)
+        dist += dash + gap
 
-smooth = cv2.GaussianBlur(crop, (3, 3), 0)
-_, binary = cv2.threshold(smooth, 127, 255, cv2.THRESH_BINARY)
-Image.fromarray(255 - binary).save("design.pgm")
+def smooth_solid_resize(mask_u8, out_w_px, out_h_px, smooth_sigma):
+    # Supersampled smooth resize to reduce jagged edges while keeping solid black
+    up_w = max(out_w_px, mask_u8.shape[1] * 2)
+    up_h = max(out_h_px, mask_u8.shape[0] * 2)
+    up = cv2.resize(mask_u8, (up_w, up_h), interpolation=cv2.INTER_CUBIC)
+    if smooth_sigma > 0:
+        k = int(round(smooth_sigma * 4)) | 1
+        up = cv2.GaussianBlur(up, (k, k), smooth_sigma)
+    soft_target = cv2.resize(up, (out_w_px, out_h_px), interpolation=cv2.INTER_AREA)
+    return (soft_target >= 118).astype(np.uint8) * 255
 
-subprocess.run(
-    ["potrace", "design.pgm", "-s", "-t", str(POTRACE_TURDSIZE), "-o", "design.svg"],
-    check=True
-)
+def build_pdf(length_in, width_in, shape_mode, keep_ratio, threshold, smooth_sigma, overlap_in, include_map):
+    DPI = 300
+    A4_W_IN, A4_H_IN = 8.27, 11.69
+    MARGIN_IN = 0.22
 
-tree = ET.parse("design.svg")
-root = tree.getroot()
-vx, vy, vw, vh = [float(v) for v in root.attrib["viewBox"].split()]
-root_children = list(root)
+    mask = (gray < threshold).astype(np.uint8) * 255
+    coords = cv2.findNonZero(mask)
+    if coords is None:
+        raise ValueError("No black design found. Increase threshold.")
+    x, y, w, h = cv2.boundingRect(coords)
+    crop = mask[y:y + h, x:x + w]
 
-A4_W_PX, A4_H_PX = int(round(A4_W_IN * DPI)), int(round(A4_H_IN * DPI))
-margin_px = int(round(MARGIN_IN * DPI))
-usable_w_in = A4_W_IN - 2.0 * MARGIN_IN
-usable_h_in = A4_H_IN - 2.0 * MARGIN_IN
-step_w_in = usable_w_in - OVERLAP_IN
-step_h_in = usable_h_in - OVERLAP_IN
-
-def draw_crosshair(draw, cx, cy, size=14, color=(90, 90, 90)):
-    draw.line([(cx - size, cy), (cx + size, cy)], fill=color, width=2)
-    draw.line([(cx, cy - size), (cx, cy + size)], fill=color, width=2)
-
-generated_pdfs = []
-
-for job in SIZE_JOBS:
-    mode = job.get("mode", "auto")
-    if mode == "square":
-        s = float(job["size_in"])
-        out_w_in = out_h_in = s
-    elif mode == "triangle_eq":
-        s = float(job["side_in"])
-        out_w_in = s
-        out_h_in = s * (math.sqrt(3.0) / 2.0)
-    elif mode == "rect":
-        out_w_in = float(job["width_in"])
-        out_h_in = float(job["height_in"])
+    ratio = w / h
+    if shape_mode == "Square":
+        out_w_in = out_h_in = float(length_in)
+    elif shape_mode == "Triangle":
+        out_w_in = float(length_in)
+        out_h_in = float(length_in) * (math.sqrt(3.0) / 2.0)
     else:
-        max_w = float(job["width_in"])
-        max_h = float(job["height_in"])
-        ratio = w / h
-        out_w_in = max_w
-        out_h_in = max_w / ratio
-        if out_h_in > max_h:
-            out_h_in = max_h
-            out_w_in = max_h * ratio
+        if keep_ratio:
+            out_w_in = float(length_in)
+            out_h_in = float(length_in) / ratio
+            if out_h_in > float(width_in):
+                out_h_in = float(width_in)
+                out_w_in = float(width_in) * ratio
+        else:
+            out_w_in = float(length_in)
+            out_h_in = float(width_in)
 
-    cols = 1 if out_w_in <= usable_w_in else max(1, math.ceil((out_w_in - OVERLAP_IN) / step_w_in))
-    rows = 1 if out_h_in <= usable_h_in else max(1, math.ceil((out_h_in - OVERLAP_IN) / step_h_in))
+    target_w_px = max(1, int(round(out_w_in * DPI)))
+    target_h_px = max(1, int(round(out_h_in * DPI)))
+    scaled_mask = smooth_solid_resize(crop, target_w_px, target_h_px, smooth_sigma)
 
-    scale_x, scale_y = vw / out_w_in, vh / out_h_in
+    usable_w_in = A4_W_IN - 2.0 * MARGIN_IN
+    usable_h_in = A4_H_IN - 2.0 * MARGIN_IN
+    step_w_in = max(0.5, usable_w_in - overlap_in)
+    step_h_in = max(0.5, usable_h_in - overlap_in)
+
+    cols = 1 if out_w_in <= usable_w_in else max(1, math.ceil((out_w_in - overlap_in) / step_w_in))
+    rows = 1 if out_h_in <= usable_h_in else max(1, math.ceil((out_h_in - overlap_in) / step_h_in))
+
+    A4_W_PX, A4_H_PX = int(round(A4_W_IN * DPI)), int(round(A4_H_IN * DPI))
+    margin_px = int(round(MARGIN_IN * DPI))
+    font_hdr = get_font(22)
+    font_sm = get_font(16)
+    font_tag = get_font(18)
+
     pages = []
+    total_sheets = rows * cols
+    total_pages = total_sheets + (1 if include_map else 0)
 
+    # Page 1: Clean Inch-Marked Preview & Grid Map
+    if include_map:
+        summary = Image.new("RGB", (A4_W_PX, A4_H_PX), "white")
+        sd = ImageDraw.Draw(summary)
+        sd.text((margin_px, margin_px), f"INCH PREVIEW & MAP: {out_w_in:.2f}\" x {out_h_in:.2f}\" ({rows}x{cols} = {total_sheets} A4 sheets)", fill=(0, 0, 0), font=font_hdr)
+        sd.text((margin_px, margin_px + 34), f"Print at 100% / Actual Size | Overlap Flap: {overlap_in:.2f}\" (Right & Bottom)", fill=(70, 70, 70), font=font_sm)
+
+        gx0, gy0 = margin_px + 48, margin_px + 115
+        gw, gh = A4_W_PX - gx0 - margin_px - 20, A4_H_PX - gy0 - margin_px - 105
+        aspect_design = out_w_in / max(out_h_in, 1e-6)
+        if (gw / gh) > aspect_design:
+            draw_h = gh
+            draw_w = draw_h * aspect_design
+        else:
+            draw_w = gw
+            draw_h = draw_w / aspect_design
+        gx0 += (gw - draw_w) / 2.0
+        gy0 += (gh - draw_h) / 2.0
+
+        full_rgb = np.full((target_h_px, target_w_px, 3), 255, dtype=np.uint8)
+        full_rgb[scaled_mask > 0] = [0, 0, 0]
+        mini_img = Image.fromarray(full_rgb).resize((max(1, int(round(draw_w))), max(1, int(round(draw_h)))), Image.Resampling.LANCZOS)
+        summary.paste(mini_img, (int(round(gx0)), int(round(gy0))))
+
+        # Inch ticks along top and left edges
+        for inch in range(int(math.floor(out_w_in)) + 1):
+            tx = gx0 + (inch / max(out_w_in, 1e-6)) * draw_w
+            sd.line([(tx, gy0 - 14), (tx, gy0)], fill=(40, 40, 40), width=2)
+            sd.text((tx - 8, gy0 - 36), f"{inch}\"", fill=(40, 40, 40), font=font_sm)
+        for inch in range(int(math.floor(out_h_in)) + 1):
+            ty = gy0 + (inch / max(out_h_in, 1e-6)) * draw_h
+            sd.line([(gx0 - 14, ty), (gx0, ty)], fill=(40, 40, 40), width=2)
+            sd.text((gx0 - 44, ty - 10), f"{inch}\"", fill=(40, 40, 40), font=font_sm)
+
+        # Thin sheet dividers + badges
+        cw, ch = draw_w / cols, draw_h / rows
+        for r in range(rows):
+            for c in range(cols):
+                x0, y0 = gx0 + c * cw, gy0 + r * ch
+                x1, y1 = x0 + cw, y0 + ch
+                sd.rectangle([x0, y0, x1, y1], outline=(50, 110, 200), width=2)
+                tag = f"R{r+1}C{c+1}"
+                sd.rectangle([x0 + 4, y0 + 4, x0 + 66, y0 + 30], fill=(255, 255, 255), outline=(50, 110, 200), width=1)
+                sd.text((x0 + 9, y0 + 6), tag, fill=(25, 70, 150), font=font_tag)
+
+        ry = A4_H_PX - margin_px - 36
+        sd.line([(margin_px, ry), (margin_px + DPI, ry)], fill=(0, 0, 0), width=6)
+        sd.text((margin_px + DPI + 16, ry - 12), "1.00 INCH CALIBRATION BAR", fill=(0, 0, 0), font=font_hdr)
+        pages.append(summary)
+
+    # Tiled A4 sheets
+    sheet_num = 0
     for r in range(rows):
         for c in range(cols):
-            start_x_in = c * step_w_in
-            start_y_in = r * step_h_in
-            tile_w_in = min(usable_w_in, max(0.01, out_w_in - start_x_in))
-            tile_h_in = min(usable_h_in, max(0.01, out_h_in - start_y_in))
+            sheet_num += 1
+            left = int(round(c * step_w_in * DPI))
+            top = int(round(r * step_h_in * DPI))
+            right = min(left + int(round(usable_w_in * DPI)), target_w_px)
+            bottom = min(top + int(round(usable_h_in * DPI)), target_h_px)
 
-            sub_root = ET.Element(root.tag, root.attrib)
-            sub_root.set(
-                "viewBox",
-                f"{vx + start_x_in * scale_x} {vy + start_y_in * scale_y} "
-                f"{tile_w_in * scale_x} {tile_h_in * scale_y}"
-            )
-            for child in root_children:
-                sub_root.append(child)
+            tile_mask = scaled_mask[top:bottom, left:right]
+            tile_rgb = np.full((tile_mask.shape[0], tile_mask.shape[1], 3), 255, dtype=np.uint8)
+            tile_rgb[tile_mask > 0] = [0, 0, 0]
+            tile_img = Image.fromarray(tile_rgb, mode="RGB")
 
-            png_bytes = cairosvg.svg2png(
-                bytestring=ET.tostring(sub_root, encoding="utf-8"),
-                output_width=max(1, int(round(tile_w_in * DPI))),
-                output_height=max(1, int(round(tile_h_in * DPI)))
-            )
-
-            tile_img = Image.open(io.BytesIO(png_bytes)).convert("RGB")
             page = Image.new("RGB", (A4_W_PX, A4_H_PX), "white")
-
-            if rows == 1 and cols == 1:
-                px = (A4_W_PX - tile_img.width) // 2
-                py = (A4_H_PX - tile_img.height) // 2
-            else:
-                px, py = margin_px, margin_px
-
+            px = (A4_W_PX - tile_img.width) // 2 if (rows == 1 and cols == 1) else margin_px
+            py = (A4_H_PX - tile_img.height) // 2 if (rows == 1 and cols == 1) else margin_px
             page.paste(tile_img, (px, py))
-            draw = ImageDraw.Draw(page)
 
-            if r == 0 and c == 0:
-                bar_x = margin_px
-                bar_y = A4_H_PX - 32
-                draw.line([(bar_x, bar_y), (bar_x + DPI, bar_y)], fill=(0, 0, 0), width=4)
-                draw.line([(bar_x, bar_y - 8), (bar_x, bar_y + 8)], fill=(0, 0, 0), width=3)
-                draw.line([(bar_x + DPI, bar_y - 8), (bar_x + DPI, bar_y + 8)], fill=(0, 0, 0), width=3)
-                draw.text((bar_x + DPI + 12, bar_y - 8), "1 INCH CHECK", fill=(0, 0, 0))
+            draw = ImageDraw.Draw(page)
+            page_idx = sheet_num + (1 if include_map else 0)
+            w_shown = (right - left) / DPI
+            h_shown = (bottom - top) / DPI
+            draw.text(
+                (margin_px, 14),
+                f"Page {page_idx}/{total_pages} | R{r+1}-C{c+1} | Sheet {w_shown:.2f}\"x{h_shown:.2f}\" | Total {out_w_in:.2f}\"x{out_h_in:.2f}\"",
+                fill=(30, 30, 30),
+                font=font_sm
+            )
 
             if rows > 1 or cols > 1:
+                flap_px = int(round(overlap_in * DPI))
                 if c > 0:
                     draw.line([(px, py), (px, py + tile_img.height)], fill=(0, 0, 0), width=2)
                 if r > 0:
                     draw.line([(px, py), (px + tile_img.width, py)], fill=(0, 0, 0), width=2)
-
                 if c < cols - 1:
-                    fx = px + int(round((tile_w_in - OVERLAP_IN) * DPI))
-                    draw.line([(fx, py), (fx, py + tile_img.height)], fill=(150, 150, 150), width=2)
-                    draw_crosshair(draw, fx, py)
-                    draw_crosshair(draw, fx, py + tile_img.height)
-
+                    fx = px + tile_img.width - flap_px
+                    draw_dashed_line(draw, (fx, py), (fx, py + tile_img.height), fill=(110, 110, 110), width=2)
                 if r < rows - 1:
-                    fy = py + int(round((tile_h_in - OVERLAP_IN) * DPI))
-                    draw.line([(px, fy), (px + tile_img.width, fy)], fill=(150, 150, 150), width=2)
-                    draw_crosshair(draw, px, fy)
-                    draw_crosshair(draw, px + tile_img.width, fy)
-
-                if r > 0 and c > 0:
-                    draw_crosshair(draw, px, py)
-
-                draw.text((margin_px, 12), f"{job['name']} | R{r+1}C{c+1}/{rows}x{cols}", fill=(60, 60, 60))
+                    fy = py + tile_img.height - flap_px
+                    draw_dashed_line(draw, (px, fy), (px + tile_img.width, fy), fill=(110, 110, 110), width=2)
+                for cx, cy in [(px, py), (px + tile_img.width, py), (px, py + tile_img.height)]:
+                    draw.line([(cx - 10, cy), (cx + 10, cy)], fill=(90, 90, 90), width=2)
+                    draw.line([(cx, cy - 10), (cx, cy + 10)], fill=(90, 90, 90), width=2)
 
             pages.append(page)
 
-    pdf_path = os.path.join(OUTPUT_DIR, f"{job['name']}_{out_w_in:.1f}x{out_h_in:.1f}in_{len(pages)}p.pdf")
+    out_dir = "rorraxy_out"
+    os.makedirs(out_dir, exist_ok=True)
+    pdf_name = f"stencil_{shape_mode.lower()}_{out_w_in:.2f}x{out_h_in:.2f}in_{len(pages)}p.pdf"
+    pdf_path = os.path.join(out_dir, pdf_name)
     pages[0].save(pdf_path, save_all=True, append_images=pages[1:], resolution=DPI)
-    generated_pdfs.append(pdf_path)
-    print(f"OK: {os.path.basename(pdf_path)} ({rows}x{cols})")
 
-with zipfile.ZipFile(ZIP_NAME, "w", zipfile.ZIP_DEFLATED) as zf:
-    for pdf_path in generated_pdfs:
-        zf.write(pdf_path, arcname=os.path.basename(pdf_path))
+    zip_name = "rorraxy_stencil_download.zip"
+    with zipfile.ZipFile(zip_name, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.write(pdf_path, arcname=pdf_name)
 
-print(f"DONE: {ZIP_NAME} ({len(generated_pdfs)} PDFs)")
-files.download(ZIP_NAME)
+    print(f"Ready: {pdf_name} (Total pages: {len(pages)})")
+    files.download(zip_name)
+
+w_len = widgets.FloatText(value=18.0, description="Length (in):", continuous_update=False)
+w_wid = widgets.FloatText(value=18.0, description="Width (in):", continuous_update=False)
+w_shp = widgets.Dropdown(options=["Rectangle", "Square", "Triangle"], value="Rectangle", description="Shape:")
+w_rat = widgets.Checkbox(value=True, description="Keep Ratio")
+w_map = widgets.Checkbox(value=True, description="Page 1 Inch Map")
+w_thr = widgets.IntSlider(value=175, min=60, max=235, step=5, description="Threshold:")
+w_smt = widgets.FloatSlider(value=1.4, min=0.0, max=2.8, step=0.2, description="Smooth:")
+w_ovp = widgets.FloatSlider(value=0.35, min=0.15, max=0.60, step=0.05, description="Flap (in):")
+btn = widgets.Button(description="Generate & Download PDF", button_style="success")
+out_log = widgets.Output()
+
+def on_click(_):
+    with out_log:
+        out_log.clear_output()
+        build_pdf(w_len.value, w_wid.value, w_shp.value, w_rat.value, w_thr.value, w_smt.value, w_ovp.value, w_map.value)
+
+btn.on_click(on_click)
+display(widgets.VBox([
+    widgets.HBox([w_len, w_wid, w_shp]),
+    widgets.HBox([w_rat, w_map, w_ovp]),
+    widgets.HBox([w_thr, w_smt]),
+    btn,
+    out_log
+]))
