@@ -1,6 +1,5 @@
-import io, math, os, zipfile
+import math, os, zipfile, zlib
 import cv2, numpy as np
-from PIL import Image, ImageDraw, ImageFont
 from google.colab import files
 import ipywidgets as widgets
 from IPython.display import display
@@ -14,6 +13,7 @@ fn = next(iter(uploaded))
 img = cv2.imread(fn, cv2.IMREAD_UNCHANGED)
 if img is None:
     raise ValueError("Failed to load image.")
+
 if img.ndim == 3 and img.shape[2] == 4:
     alpha = img[:, :, 3:4].astype(np.float32) / 255.0
     img = (img[:, :, :3].astype(np.float32) * alpha + 255.0 * (1.0 - alpha)).astype(np.uint8)
@@ -22,53 +22,242 @@ elif img.ndim == 2:
 
 gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
 
-def get_font(size):
-    for p in [
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-    ]:
-        if os.path.exists(p):
-            return ImageFont.truetype(p, size)
-    return ImageFont.load_default()
+def pdf_escape(text):
+    return text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
 
-def draw_dashed_line(draw, p1, p2, dash=18, gap=12, fill=(110, 110, 110), width=2):
-    x1, y1 = p1
-    x2, y2 = p2
-    length = math.hypot(x2 - x1, y2 - y1)
-    if length == 0:
-        return
-    dx, dy = (x2 - x1) / length, (y2 - y1) / length
-    dist = 0.0
-    while dist < length:
-        s = dist
-        e = min(dist + dash, length)
-        draw.line([(x1 + dx * s, y1 + dy * s), (x1 + dx * e, y1 + dy * e)], fill=fill, width=width)
-        dist += dash + gap
+def prepare_clean_mask(gray_img, threshold=175, smooth_px=1.4, clean_noise=True):
+    raw = (gray_img < threshold).astype(np.uint8) * 255
+    coords = cv2.findNonZero(raw)
+    if coords is None:
+        raise ValueError("No black design detected. Try increasing Threshold.")
+    x, y, w, h = cv2.boundingRect(coords)
+    crop = raw[y:y + h, x:x + w]
 
-def smooth_solid_resize(mask_u8, out_w_px, out_h_px, smooth_sigma):
-    # Supersampled smooth resize to reduce jagged edges while keeping solid black
-    up_w = max(out_w_px, mask_u8.shape[1] * 2)
-    up_h = max(out_h_px, mask_u8.shape[0] * 2)
-    up = cv2.resize(mask_u8, (up_w, up_h), interpolation=cv2.INTER_CUBIC)
-    if smooth_sigma > 0:
-        k = int(round(smooth_sigma * 4)) | 1
-        up = cv2.GaussianBlur(up, (k, k), smooth_sigma)
-    soft_target = cv2.resize(up, (out_w_px, out_h_px), interpolation=cv2.INTER_AREA)
-    return (soft_target >= 118).astype(np.uint8) * 255
+    pad = 12
+    crop = cv2.copyMakeBorder(crop, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=0)
 
-def build_pdf(length_in, width_in, shape_mode, keep_ratio, threshold, smooth_sigma, overlap_in, include_map):
-    DPI = 300
+    if clean_noise:
+        # Remove tiny specks & bridge micro-gaps without hollowing
+        k_open = np.ones((2, 2), np.uint8)
+        crop = cv2.morphologyEx(crop, cv2.MORPH_OPEN, k_open, iterations=1)
+        k_close = np.ones((3, 3), np.uint8)
+        crop = cv2.morphologyEx(crop, cv2.MORPH_CLOSE, k_close, iterations=1)
+
+    scale_up = 4
+    up = cv2.resize(crop, (crop.shape[1] * scale_up, crop.shape[0] * scale_up), interpolation=cv2.INTER_CUBIC)
+    if smooth_px > 0:
+        sigma = max(0.6, smooth_px * scale_up)
+        k = int(round(sigma * 3.2)) | 1
+        up = cv2.GaussianBlur(up, (k, k), sigma)
+    return (up >= 128).astype(np.uint8) * 255
+
+def contour_to_bezier_pdf_path(contour, scale_x, scale_y, offset_x_pt, offset_y_pt, page_h_pt, simplify_eps=1.6, tension=0.16):
+    if len(contour) < 4:
+        return ""
+    pts = contour.reshape(-1, 2).astype(np.float32)
+    if simplify_eps > 0:
+        pts = cv2.approxPolyDP(pts, simplify_eps, closed=True).reshape(-1, 2)
+    n = len(pts)
+    if n < 3:
+        return ""
+
+    def to_pt(p):
+        x_pt = offset_x_pt + float(p[0]) * scale_x
+        y_pt = page_h_pt - (offset_y_pt + float(p[1]) * scale_y)
+        return x_pt, y_pt
+
+    x0, y0 = to_pt(pts[0])
+    cmds = [f"{x0:.2f} {y0:.2f} m"]
+
+    for i in range(n):
+        p_prev = pts[(i - 1) % n]
+        p0 = pts[i]
+        p1 = pts[(i + 1) % n]
+        p_next = pts[(i + 2) % n]
+
+        # Clamped tangent to prevent wavy overshoot on curves
+        t0 = np.clip((p1 - p_prev) * tension, -0.45 * np.linalg.norm(p1 - p0), 0.45 * np.linalg.norm(p1 - p0)) if np.linalg.norm(p1 - p0) > 0 else (p1 - p_prev) * tension
+        t1 = np.clip((p_next - p0) * tension, -0.45 * np.linalg.norm(p1 - p0), 0.45 * np.linalg.norm(p1 - p0)) if np.linalg.norm(p1 - p0) > 0 else (p_next - p0) * tension
+
+        c1 = p0 + t0
+        c2 = p1 - t1
+
+        c1x, c1y = to_pt(c1)
+        c2x, c2y = to_pt(c2)
+        x1, y1 = to_pt(p1)
+        cmds.append(f"{c1x:.2f} {c1y:.2f} {c2x:.2f} {c2y:.2f} {x1:.2f} {y1:.2f} c")
+
+    cmds.append("h")
+    return "\n".join(cmds)
+
+def build_vector_pdf(pdf_path, mask_u8, out_w_in, out_h_in, rows, cols, step_w_in, step_h_in, usable_w_in, usable_h_in, overlap_in, include_map, simplify_eps=1.6, tension=0.16):
+    A4_W_PT, A4_H_PT = 595.28, 841.89
+    PT_PER_IN = 72.0
+    margin_pt = 0.22 * PT_PER_IN
+
+    h_px, w_px = mask_u8.shape
+    scale_x = (out_w_in * PT_PER_IN) / max(w_px, 1)
+    scale_y = (out_h_in * PT_PER_IN) / max(h_px, 1)
+
+    contours, _ = cv2.findContours(mask_u8, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
+    if not contours:
+        raise ValueError("No vector contours found.")
+
+    min_area = max(120.0, (w_px * h_px) * 0.00015)
+    valid_contours = [c for c in contours if cv2.contourArea(c) >= min_area]
+    if not valid_contours:
+        valid_contours = contours
+
+    content_streams = []
+    total_sheets = rows * cols
+    total_pages = total_sheets + (1 if include_map else 0)
+
+    if include_map:
+        s = ["q", "0 0 0 rg"]
+        title = pdf_escape(f"VECTOR PREVIEW & MAP: {out_w_in:.2f} x {out_h_in:.2f} in | {rows}x{cols} = {total_sheets} A4 sheets | Flap: {overlap_in:.2f} in")
+        s.append(f"BT /F1 10.5 Tf 18 816 Td ({title}) Tj ET")
+
+        box_x, box_y_top = 44.0, 786.0
+        box_w, box_h = A4_W_PT - box_x - 24.0, 695.0
+        aspect = out_w_in / max(out_h_in, 1e-6)
+        if (box_w / box_h) > aspect:
+            draw_h, draw_w = box_h, box_h * aspect
+        else:
+            draw_w, draw_h = box_w, box_w / aspect
+
+        gx0 = box_x + (box_w - draw_w) / 2.0
+        gy_top = box_y_top - (box_h - draw_h) / 2.0
+
+        p_sx = draw_w / max(w_px, 1)
+        p_sy = draw_h / max(h_px, 1)
+        mini_paths = []
+        for cnt in valid_contours:
+            path = contour_to_bezier_pdf_path(cnt, p_sx, p_sy, gx0, A4_H_PT - gy_top, A4_H_PT, simplify_eps=max(simplify_eps, 2.0), tension=tension)
+            if path:
+                mini_paths.append(path)
+        if mini_paths:
+            s.append("0 0 0 rg")
+            s.append("\n".join(mini_paths))
+            s.append("f*")
+
+        s.append("0.18 0.42 0.76 RG 0.8 w")
+        cw, ch = draw_w / cols, draw_h / rows
+        for r in range(rows):
+            for c in range(cols):
+                x0 = gx0 + c * cw
+                y1 = gy_top - r * ch
+                y0 = y1 - ch
+                s.append(f"{x0:.2f} {y0:.2f} {cw:.2f} {ch:.2f} re S")
+                s.append(f"BT /F1 8 Tf {x0 + 3:.2f} {y1 - 11:.2f} Td (R{r+1}C{c+1}) Tj ET")
+
+        s.append("0 0 0 RG 0.7 w")
+        for inch in range(int(math.floor(out_w_in)) + 1):
+            tx = gx0 + (inch / max(out_w_in, 1e-6)) * draw_w
+            s.append(f"{tx:.2f} {gy_top:.2f} m {tx:.2f} {gy_top + 6:.2f} l S")
+            s.append(f"BT /F1 7 Tf {tx - 3:.2f} {gy_top + 8:.2f} Td ({inch} in) Tj ET")
+        for inch in range(int(math.floor(out_h_in)) + 1):
+            ty = gy_top - (inch / max(out_h_in, 1e-6)) * draw_h
+            s.append(f"{gx0:.2f} {ty:.2f} m {gx0 - 6:.2f} {ty:.2f} l S")
+            s.append(f"BT /F1 7 Tf {gx0 - 28:.2f} {ty - 2:.2f} Td ({inch} in) Tj ET")
+
+        s.append(f"1.5 w 18 32 m {18 + PT_PER_IN:.2f} 32 l S")
+        s.append("BT /F1 9 Tf 96 29 Td (1.00 INCH CHECK - Print at 100% Actual Size) Tj ET")
+        s.append("Q")
+        content_streams.append("\n".join(s).encode("latin1"))
+
+    sheet_no = 0
+    for r in range(rows):
+        for c in range(cols):
+            sheet_no += 1
+            page_num = sheet_no + (1 if include_map else 0)
+            left_in = c * step_w_in
+            top_in = r * step_h_in
+            tile_w_in = min(usable_w_in, max(0.0, out_w_in - left_in))
+            tile_h_in = min(usable_h_in, max(0.0, out_h_in - top_in))
+            tile_w_pt, tile_h_pt = tile_w_in * PT_PER_IN, tile_h_in * PT_PER_IN
+            ox, oy = margin_pt, margin_pt
+
+            stream = ["q"]
+            hdr = pdf_escape(f"Page {page_num}/{total_pages} | R{r+1}-C{c+1} | Sheet {tile_w_in:.2f}x{tile_h_in:.2f} in | Total {out_w_in:.2f}x{out_h_in:.2f} in")
+            stream.append(f"BT /F1 9 Tf {margin_pt:.1f} {A4_H_PT - 16:.1f} Td ({hdr}) Tj ET")
+
+            clip_y_bottom = A4_H_PT - (oy + tile_h_pt)
+            stream.append(f"{ox:.2f} {clip_y_bottom:.2f} {tile_w_pt:.2f} {tile_h_pt:.2f} re W n")
+
+            shift_x_pt = ox - left_in * PT_PER_IN
+            shift_y_pt = oy - top_in * PT_PER_IN
+            paths = []
+            for cnt in valid_contours:
+                p = contour_to_bezier_pdf_path(cnt, scale_x, scale_y, shift_x_pt, shift_y_pt, A4_H_PT, simplify_eps=simplify_eps, tension=tension)
+                if p:
+                    paths.append(p)
+            if paths:
+                stream.append("0 0 0 rg")
+                stream.append("\n".join(paths))
+                stream.append("f*")
+            stream.append("Q")
+
+            flap_pt = overlap_in * PT_PER_IN
+            top_y_pt = A4_H_PT - oy
+            bot_y_pt = A4_H_PT - (oy + tile_h_pt)
+            stream.append("q 0.45 0.45 0.45 RG 0.8 w [4 3] 0 d")
+            if c < cols - 1:
+                fx = ox + tile_w_pt - flap_pt
+                stream.append(f"{fx:.2f} {bot_y_pt:.2f} m {fx:.2f} {top_y_pt:.2f} l S")
+            if r < rows - 1:
+                fy = A4_H_PT - (oy + tile_h_pt - flap_pt)
+                stream.append(f"{ox:.2f} {fy:.2f} m {ox + tile_w_pt:.2f} {fy:.2f} l S")
+            stream.append("Q")
+
+            content_streams.append("\n".join(stream).encode("latin1"))
+
+    objects = []
+    catalog_id, pages_id, font_id = 1, 2, 3
+    next_id = 4
+    page_ids, stream_objs = [], []
+    for cs in content_streams:
+        comp = zlib.compress(cs)
+        content_id, page_id = next_id, next_id + 1
+        next_id += 2
+        page_ids.append(page_id)
+        stream_objs.append((content_id, comp, page_id))
+
+    objects.append((catalog_id, f"<< /Type /Catalog /Pages {pages_id} 0 R >>".encode("latin1")))
+    kids = " ".join(f"{pid} 0 R" for pid in page_ids)
+    objects.append((pages_id, f"<< /Type /Pages /Kids [ {kids} ] /Count {len(page_ids)} >>".encode("latin1")))
+    objects.append((font_id, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>"))
+
+    for content_id, comp, page_id in stream_objs:
+        objects.append((content_id, f"<< /Length {len(comp)} /Filter /FlateDecode >>\nstream\n".encode("latin1") + comp + b"\nendstream"))
+        objects.append((page_id, f"<< /Type /Page /Parent {pages_id} 0 R /MediaBox [0 0 {A4_W_PT:.2f} {A4_H_PT:.2f}] /Resources << /Font << /F1 {font_id} 0 R >> >> /Contents {content_id} 0 R >>".encode("latin1")))
+
+    objects.sort(key=lambda x: x[0])
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = {0: 0}
+    for obj_id, body in objects:
+        offsets[obj_id] = len(out)
+        out.extend(f"{obj_id} 0 obj\n".encode("latin1"))
+        out.extend(body)
+        out.extend(b"\nendobj\n")
+
+    xref_pos = len(out)
+    out.extend(f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode("latin1"))
+    for obj_id in range(1, len(objects) + 1):
+        out.extend(f"{offsets[obj_id]:010d} 00000 n \n".encode("latin1"))
+
+    out.extend(f"trailer\n<< /Size {len(objects) + 1} /Root {catalog_id} 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("latin1"))
+    with open(pdf_path, "wb") as f:
+        f.write(out)
+
+def generate_action(length_in, width_in, shape_mode, keep_ratio, threshold, smooth_px, overlap_in, include_map, simplify_eps, tension):
     A4_W_IN, A4_H_IN = 8.27, 11.69
     MARGIN_IN = 0.22
 
-    mask = (gray < threshold).astype(np.uint8) * 255
-    coords = cv2.findNonZero(mask)
-    if coords is None:
-        raise ValueError("No black design found. Increase threshold.")
-    x, y, w, h = cv2.boundingRect(coords)
-    crop = mask[y:y + h, x:x + w]
+    clean_mask = prepare_clean_mask(gray, threshold=threshold, smooth_px=smooth_px, clean_noise=True)
+    raw_mask = (gray < threshold).astype(np.uint8) * 255
+    x, y, w, h = cv2.boundingRect(cv2.findNonZero(raw_mask))
+    ratio = w / max(h, 1)
 
-    ratio = w / h
     if shape_mode == "Square":
         out_w_in = out_h_in = float(length_in)
     elif shape_mode == "Triangle":
@@ -85,10 +274,6 @@ def build_pdf(length_in, width_in, shape_mode, keep_ratio, threshold, smooth_sig
             out_w_in = float(length_in)
             out_h_in = float(width_in)
 
-    target_w_px = max(1, int(round(out_w_in * DPI)))
-    target_h_px = max(1, int(round(out_h_in * DPI)))
-    scaled_mask = smooth_solid_resize(crop, target_w_px, target_h_px, smooth_sigma)
-
     usable_w_in = A4_W_IN - 2.0 * MARGIN_IN
     usable_h_in = A4_H_IN - 2.0 * MARGIN_IN
     step_w_in = max(0.5, usable_w_in - overlap_in)
@@ -97,149 +282,51 @@ def build_pdf(length_in, width_in, shape_mode, keep_ratio, threshold, smooth_sig
     cols = 1 if out_w_in <= usable_w_in else max(1, math.ceil((out_w_in - overlap_in) / step_w_in))
     rows = 1 if out_h_in <= usable_h_in else max(1, math.ceil((out_h_in - overlap_in) / step_h_in))
 
-    A4_W_PX, A4_H_PX = int(round(A4_W_IN * DPI)), int(round(A4_H_IN * DPI))
-    margin_px = int(round(MARGIN_IN * DPI))
-    font_hdr = get_font(22)
-    font_sm = get_font(16)
-    font_tag = get_font(18)
-
-    pages = []
-    total_sheets = rows * cols
-    total_pages = total_sheets + (1 if include_map else 0)
-
-    # Page 1: Clean Inch-Marked Preview & Grid Map
-    if include_map:
-        summary = Image.new("RGB", (A4_W_PX, A4_H_PX), "white")
-        sd = ImageDraw.Draw(summary)
-        sd.text((margin_px, margin_px), f"INCH PREVIEW & MAP: {out_w_in:.2f}\" x {out_h_in:.2f}\" ({rows}x{cols} = {total_sheets} A4 sheets)", fill=(0, 0, 0), font=font_hdr)
-        sd.text((margin_px, margin_px + 34), f"Print at 100% / Actual Size | Overlap Flap: {overlap_in:.2f}\" (Right & Bottom)", fill=(70, 70, 70), font=font_sm)
-
-        gx0, gy0 = margin_px + 48, margin_px + 115
-        gw, gh = A4_W_PX - gx0 - margin_px - 20, A4_H_PX - gy0 - margin_px - 105
-        aspect_design = out_w_in / max(out_h_in, 1e-6)
-        if (gw / gh) > aspect_design:
-            draw_h = gh
-            draw_w = draw_h * aspect_design
-        else:
-            draw_w = gw
-            draw_h = draw_w / aspect_design
-        gx0 += (gw - draw_w) / 2.0
-        gy0 += (gh - draw_h) / 2.0
-
-        full_rgb = np.full((target_h_px, target_w_px, 3), 255, dtype=np.uint8)
-        full_rgb[scaled_mask > 0] = [0, 0, 0]
-        mini_img = Image.fromarray(full_rgb).resize((max(1, int(round(draw_w))), max(1, int(round(draw_h)))), Image.Resampling.LANCZOS)
-        summary.paste(mini_img, (int(round(gx0)), int(round(gy0))))
-
-        # Inch ticks along top and left edges
-        for inch in range(int(math.floor(out_w_in)) + 1):
-            tx = gx0 + (inch / max(out_w_in, 1e-6)) * draw_w
-            sd.line([(tx, gy0 - 14), (tx, gy0)], fill=(40, 40, 40), width=2)
-            sd.text((tx - 8, gy0 - 36), f"{inch}\"", fill=(40, 40, 40), font=font_sm)
-        for inch in range(int(math.floor(out_h_in)) + 1):
-            ty = gy0 + (inch / max(out_h_in, 1e-6)) * draw_h
-            sd.line([(gx0 - 14, ty), (gx0, ty)], fill=(40, 40, 40), width=2)
-            sd.text((gx0 - 44, ty - 10), f"{inch}\"", fill=(40, 40, 40), font=font_sm)
-
-        # Thin sheet dividers + badges
-        cw, ch = draw_w / cols, draw_h / rows
-        for r in range(rows):
-            for c in range(cols):
-                x0, y0 = gx0 + c * cw, gy0 + r * ch
-                x1, y1 = x0 + cw, y0 + ch
-                sd.rectangle([x0, y0, x1, y1], outline=(50, 110, 200), width=2)
-                tag = f"R{r+1}C{c+1}"
-                sd.rectangle([x0 + 4, y0 + 4, x0 + 66, y0 + 30], fill=(255, 255, 255), outline=(50, 110, 200), width=1)
-                sd.text((x0 + 9, y0 + 6), tag, fill=(25, 70, 150), font=font_tag)
-
-        ry = A4_H_PX - margin_px - 36
-        sd.line([(margin_px, ry), (margin_px + DPI, ry)], fill=(0, 0, 0), width=6)
-        sd.text((margin_px + DPI + 16, ry - 12), "1.00 INCH CALIBRATION BAR", fill=(0, 0, 0), font=font_hdr)
-        pages.append(summary)
-
-    # Tiled A4 sheets
-    sheet_num = 0
-    for r in range(rows):
-        for c in range(cols):
-            sheet_num += 1
-            left = int(round(c * step_w_in * DPI))
-            top = int(round(r * step_h_in * DPI))
-            right = min(left + int(round(usable_w_in * DPI)), target_w_px)
-            bottom = min(top + int(round(usable_h_in * DPI)), target_h_px)
-
-            tile_mask = scaled_mask[top:bottom, left:right]
-            tile_rgb = np.full((tile_mask.shape[0], tile_mask.shape[1], 3), 255, dtype=np.uint8)
-            tile_rgb[tile_mask > 0] = [0, 0, 0]
-            tile_img = Image.fromarray(tile_rgb, mode="RGB")
-
-            page = Image.new("RGB", (A4_W_PX, A4_H_PX), "white")
-            px = (A4_W_PX - tile_img.width) // 2 if (rows == 1 and cols == 1) else margin_px
-            py = (A4_H_PX - tile_img.height) // 2 if (rows == 1 and cols == 1) else margin_px
-            page.paste(tile_img, (px, py))
-
-            draw = ImageDraw.Draw(page)
-            page_idx = sheet_num + (1 if include_map else 0)
-            w_shown = (right - left) / DPI
-            h_shown = (bottom - top) / DPI
-            draw.text(
-                (margin_px, 14),
-                f"Page {page_idx}/{total_pages} | R{r+1}-C{c+1} | Sheet {w_shown:.2f}\"x{h_shown:.2f}\" | Total {out_w_in:.2f}\"x{out_h_in:.2f}\"",
-                fill=(30, 30, 30),
-                font=font_sm
-            )
-
-            if rows > 1 or cols > 1:
-                flap_px = int(round(overlap_in * DPI))
-                if c > 0:
-                    draw.line([(px, py), (px, py + tile_img.height)], fill=(0, 0, 0), width=2)
-                if r > 0:
-                    draw.line([(px, py), (px + tile_img.width, py)], fill=(0, 0, 0), width=2)
-                if c < cols - 1:
-                    fx = px + tile_img.width - flap_px
-                    draw_dashed_line(draw, (fx, py), (fx, py + tile_img.height), fill=(110, 110, 110), width=2)
-                if r < rows - 1:
-                    fy = py + tile_img.height - flap_px
-                    draw_dashed_line(draw, (px, fy), (px + tile_img.width, fy), fill=(110, 110, 110), width=2)
-                for cx, cy in [(px, py), (px + tile_img.width, py), (px, py + tile_img.height)]:
-                    draw.line([(cx - 10, cy), (cx + 10, cy)], fill=(90, 90, 90), width=2)
-                    draw.line([(cx, cy - 10), (cx, cy + 10)], fill=(90, 90, 90), width=2)
-
-            pages.append(page)
-
-    out_dir = "rorraxy_out"
+    out_dir = "rorraxy_vector_polished"
     os.makedirs(out_dir, exist_ok=True)
-    pdf_name = f"stencil_{shape_mode.lower()}_{out_w_in:.2f}x{out_h_in:.2f}in_{len(pages)}p.pdf"
+    total_pages = rows * cols + (1 if include_map else 0)
+    pdf_name = f"vector_{shape_mode.lower()}_{out_w_in:.2f}x{out_h_in:.2f}in_{total_pages}p.pdf"
     pdf_path = os.path.join(out_dir, pdf_name)
-    pages[0].save(pdf_path, save_all=True, append_images=pages[1:], resolution=DPI)
 
-    zip_name = "rorraxy_stencil_download.zip"
+    build_vector_pdf(
+        pdf_path, clean_mask, out_w_in, out_h_in, rows, cols,
+        step_w_in, step_h_in, usable_w_in, usable_h_in,
+        overlap_in, include_map, simplify_eps=simplify_eps, tension=tension
+    )
+
+    zip_name = "rorraxy_vector_stencil_polished.zip"
     with zipfile.ZipFile(zip_name, "w", zipfile.ZIP_DEFLATED) as zf:
         zf.write(pdf_path, arcname=pdf_name)
 
-    print(f"Ready: {pdf_name} (Total pages: {len(pages)})")
+    print(f"DONE: {pdf_name} ({rows}x{cols} sheets + {'1 map' if include_map else 'no map'})")
     files.download(zip_name)
 
 w_len = widgets.FloatText(value=18.0, description="Length (in):", continuous_update=False)
 w_wid = widgets.FloatText(value=18.0, description="Width (in):", continuous_update=False)
 w_shp = widgets.Dropdown(options=["Rectangle", "Square", "Triangle"], value="Rectangle", description="Shape:")
 w_rat = widgets.Checkbox(value=True, description="Keep Ratio")
-w_map = widgets.Checkbox(value=True, description="Page 1 Inch Map")
+w_map = widgets.Checkbox(value=True, description="Page 1 Map")
 w_thr = widgets.IntSlider(value=175, min=60, max=235, step=5, description="Threshold:")
-w_smt = widgets.FloatSlider(value=1.4, min=0.0, max=2.8, step=0.2, description="Smooth:")
+w_smt = widgets.FloatSlider(value=1.5, min=0.4, max=2.8, step=0.2, description="Smooth:")
 w_ovp = widgets.FloatSlider(value=0.35, min=0.15, max=0.60, step=0.05, description="Flap (in):")
-btn = widgets.Button(description="Generate & Download PDF", button_style="success")
+w_smp = widgets.FloatSlider(value=1.8, min=0.6, max=3.5, step=0.2, description="Curve Fit:")
+w_ten = widgets.FloatSlider(value=0.16, min=0.05, max=0.35, step=0.02, description="Tension:")
+btn = widgets.Button(description="Generate Polished Vector PDF", button_style="success")
 out_log = widgets.Output()
 
 def on_click(_):
     with out_log:
         out_log.clear_output()
-        build_pdf(w_len.value, w_wid.value, w_shp.value, w_rat.value, w_thr.value, w_smt.value, w_ovp.value, w_map.value)
+        generate_action(
+            w_len.value, w_wid.value, w_shp.value, w_rat.value,
+            w_thr.value, w_smt.value, w_ovp.value, w_map.value, w_smp.value, w_ten.value
+        )
 
 btn.on_click(on_click)
 display(widgets.VBox([
     widgets.HBox([w_len, w_wid, w_shp]),
     widgets.HBox([w_rat, w_map, w_ovp]),
-    widgets.HBox([w_thr, w_smt]),
+    widgets.HBox([w_thr, w_smt, w_smp, w_ten]),
     btn,
     out_log
 ]))
