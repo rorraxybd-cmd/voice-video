@@ -1,0 +1,485 @@
+import math, os, re, urllib.request, zipfile, zlib
+import numpy as np
+from google.colab import files
+import ipywidgets as widgets
+from IPython.display import display, clear_output, HTML
+from matplotlib.font_manager import FontProperties
+from matplotlib.textpath import TextPath
+
+FONT_DIR = "rorraxy_fonts"
+os.makedirs(FONT_DIR, exist_ok=True)
+
+FONT_FAMILIES = {
+    "Montserrat": {
+        "Regular": "https://github.com/google/fonts/raw/main/ofl/montserrat/Montserrat%5Bwght%5D.ttf",
+        "Bold": "https://github.com/google/fonts/raw/main/ofl/montserrat/Montserrat%5Bwght%5D.ttf",
+        "Italic": "https://github.com/google/fonts/raw/main/ofl/montserrat/Montserrat-Italic%5Bwght%5D.ttf",
+        "BoldItalic": "https://github.com/google/fonts/raw/main/ofl/montserrat/Montserrat-Italic%5Bwght%5D.ttf",
+    },
+    "Poppins": {
+        "Regular": "https://github.com/google/fonts/raw/main/ofl/poppins/Poppins-Regular.ttf",
+        "Bold": "https://github.com/google/fonts/raw/main/ofl/poppins/Poppins-Bold.ttf",
+        "Italic": "https://github.com/google/fonts/raw/main/ofl/poppins/Poppins-Italic.ttf",
+        "BoldItalic": "https://github.com/google/fonts/raw/main/ofl/poppins/Poppins-BoldItalic.ttf",
+    },
+    "Playfair Display": {
+        "Regular": "https://github.com/google/fonts/raw/main/ofl/playfairdisplay/PlayfairDisplay%5Bwght%5D.ttf",
+        "Bold": "https://github.com/google/fonts/raw/main/ofl/playfairdisplay/PlayfairDisplay%5Bwght%5D.ttf",
+        "Italic": "https://github.com/google/fonts/raw/main/ofl/playfairdisplay/PlayfairDisplay-Italic%5Bwght%5D.ttf",
+        "BoldItalic": "https://github.com/google/fonts/raw/main/ofl/playfairdisplay/PlayfairDisplay-Italic%5Bwght%5D.ttf",
+    },
+    "Cinzel": {
+        "Regular": "https://github.com/google/fonts/raw/main/ofl/cinzel/Cinzel%5Bwght%5D.ttf",
+        "Bold": "https://github.com/google/fonts/raw/main/ofl/cinzel/Cinzel%5Bwght%5D.ttf",
+    },
+    "Bebas Neue": {
+        "Regular": "https://github.com/google/fonts/raw/main/ofl/bebasneue/BebasNeue-Regular.ttf",
+    },
+    "Anton": {
+        "Regular": "https://github.com/google/fonts/raw/main/ofl/anton/Anton-Regular.ttf",
+    },
+    "Oswald": {
+        "Regular": "https://github.com/google/fonts/raw/main/ofl/oswald/Oswald%5Bwght%5D.ttf",
+        "Bold": "https://github.com/google/fonts/raw/main/ofl/oswald/Oswald%5Bwght%5D.ttf",
+    },
+    "Pacifico": {
+        "Regular": "https://github.com/google/fonts/raw/main/ofl/pacifico/Pacifico-Regular.ttf",
+    },
+    "Lobster": {
+        "Regular": "https://github.com/google/fonts/raw/main/ofl/lobster/Lobster-Regular.ttf",
+    },
+    "Dancing Script": {
+        "Regular": "https://github.com/google/fonts/raw/main/ofl/dancingscript/DancingScript%5Bwght%5D.ttf",
+    },
+    "Righteous": {
+        "Regular": "https://github.com/google/fonts/raw/main/ofl/righteous/Righteous-Regular.ttf",
+    },
+    "Fredoka": {
+        "Regular": "https://github.com/google/fonts/raw/main/ofl/fredoka/Fredoka%5Bwght%5D.ttf",
+    },
+}
+
+def download_font(family, variant):
+    fam = FONT_FAMILIES.get(family, {})
+    url = fam.get(variant) or fam.get("Bold") or fam.get("Regular")
+    if url:
+        safe = re.sub(r"[^A-Za-z0-9]+", "_", f"{family}_{variant}") + ".ttf"
+        path = os.path.join(FONT_DIR, safe)
+        if os.path.exists(path) and os.path.getsize(path) > 5000:
+            return path, variant
+        try:
+            urllib.request.urlretrieve(url, path)
+            if os.path.exists(path) and os.path.getsize(path) > 5000:
+                return path, variant
+        except Exception:
+            pass
+    for cand in [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    ]:
+        if os.path.exists(cand):
+            return cand, "Fallback"
+    raise RuntimeError("No TTF font available.")
+
+def resolve_font(family, style):
+    want_bold = style in ("Bold", "Bold Italic")
+    want_italic = style in ("Italic", "Bold Italic")
+    order = (
+        ["BoldItalic", "Bold", "Italic", "Regular"] if (want_bold and want_italic) else
+        ["Bold", "Regular", "BoldItalic", "Italic"] if want_bold else
+        ["Italic", "Regular", "BoldItalic", "Bold"] if want_italic else
+        ["Regular", "Bold", "Italic", "BoldItalic"]
+    )
+    fam = FONT_FAMILIES.get(family, {})
+    chosen = next((v for v in order if v in fam), "Regular")
+    path, actual = download_font(family, chosen)
+    need_slant = want_italic and ("Italic" not in actual)
+    extra_bold = 0.045 if (want_bold and actual == "Regular") else 0.0
+    return path, actual, need_slant, extra_bold
+
+def offset_polygon(pts, delta):
+    if abs(delta) < 1e-4 or len(pts) < 3:
+        return pts
+    prev_pts = np.roll(pts, 1, axis=0)
+    next_pts = np.roll(pts, -1, axis=0)
+    e1, e2 = pts - prev_pts, next_pts - pts
+    l1 = np.linalg.norm(e1, axis=1, keepdims=True) + 1e-6
+    l2 = np.linalg.norm(e2, axis=1, keepdims=True) + 1e-6
+    n1 = np.column_stack([e1[:, 1], -e1[:, 0]]) / l1
+    n2 = np.column_stack([e2[:, 1], -e2[:, 0]]) / l2
+    avg_n = n1 + n2
+    nlen = np.linalg.norm(avg_n, axis=1, keepdims=True)
+    avg_n = np.where(nlen > 1e-6, avg_n / np.maximum(nlen, 1e-6), n1)
+    area = 0.5 * np.sum(pts[:, 0] * next_pts[:, 1] - next_pts[:, 0] * pts[:, 1])
+    sign = 1.0 if area >= 0 else -1.0
+    return pts + avg_n * (delta * sign)
+
+def pdf_escape(text):
+    text = text.encode("latin1", "replace").decode("latin1")
+    return text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+
+def build_text_paths(text, family, style, weight_delta, line_spacing=1.2, letter_tracking=0.03):
+    font_path, actual_var, need_slant, extra_bold = resolve_font(family, style)
+    fp = FontProperties(fname=font_path)
+    lines = text.splitlines() if text.strip() else ["rorraxy"]
+
+    base_size = 120.0
+    line_h = base_size * line_spacing
+    slant_tan = math.tan(math.radians(13.0)) if need_slant else 0.0
+    delta_px = (weight_delta + extra_bold) * base_size * 0.22
+
+    all_polys = []
+    glyph_boxes = []  # (x0, y0, x1, y1)
+    cursor_y = 0.0
+    min_x = min_y = float("inf")
+    max_x = max_y = float("-inf")
+
+    for line in lines:
+        if not line:
+            cursor_y += line_h
+            continue
+        cursor_x = 0.0
+        for ch in line:
+            if ch == " ":
+                cursor_x += base_size * (0.38 + letter_tracking)
+                continue
+            tp = TextPath((0, 0), ch, size=base_size, prop=fp)
+            polys = tp.to_polygons(closed_only=False)
+            gx0 = gx1 = None
+            gy0 = gy1 = None
+            for poly in polys:
+                if len(poly) < 3:
+                    continue
+                pts = np.asarray(poly, dtype=np.float64).copy()
+                pts[:, 1] = -pts[:, 1]
+                if slant_tan != 0.0:
+                    pts[:, 0] = pts[:, 0] - pts[:, 1] * slant_tan * 0.35
+                if abs(delta_px) > 0.1:
+                    pts = offset_polygon(pts, delta_px)
+                pts[:, 0] += cursor_x
+                pts[:, 1] += cursor_y
+
+                all_polys.append(pts)
+                px0, py0 = float(pts[:, 0].min()), float(pts[:, 1].min())
+                px1, py1 = float(pts[:, 0].max()), float(pts[:, 1].max())
+                gx0 = px0 if gx0 is None else min(gx0, px0)
+                gy0 = py0 if gy0 is None else min(gy0, py0)
+                gx1 = px1 if gx1 is None else max(gx1, px1)
+                gy1 = py1 if gy1 is None else max(gy1, py1)
+                min_x, min_y = min(min_x, px0), min(min_y, py0)
+                max_x, max_y = max(max_x, px1), max(max_y, py1)
+            if gx0 is not None:
+                glyph_boxes.append((gx0, gy0, gx1, gy1))
+                cursor_x = max(cursor_x + base_size * 0.32, gx1 + letter_tracking * base_size)
+        cursor_y += line_h
+
+    if not all_polys:
+        raise ValueError("Could not build vector glyphs.")
+
+    w_u = max(max_x - min_x, 1.0)
+    h_u = max(max_y - min_y, 1.0)
+    shifted = []
+    for pts in all_polys:
+        s = pts.copy()
+        s[:, 0] -= min_x
+        s[:, 1] -= min_y
+        shifted.append(s)
+
+    shifted_boxes = [(x0 - min_x, y0 - min_y, x1 - min_x, y1 - min_y) for (x0, y0, x1, y1) in glyph_boxes]
+    return shifted, shifted_boxes, w_u, h_u, actual_var, need_slant
+
+def compute_cut_safe_segments(total_in, usable_in, overlap_in, glyph_intervals_in):
+    """Split [0, total_in] into segments without slicing through any glyph interval."""
+    if total_in <= usable_in:
+        return [(0.0, total_in)]
+
+    # Build forbidden ranges (glyph intervals)
+    segments = []
+    cur = 0.0
+    step_target = max(1.0, usable_in - overlap_in)
+
+    while cur < total_in - 1e-6:
+        ideal_end = min(total_in, cur + usable_in)
+        if ideal_end >= total_in - 1e-6:
+            segments.append((cur, total_in))
+            break
+
+        # Check if ideal_end cuts across any glyph
+        cut = ideal_end
+        for gx0, gx1 in glyph_intervals_in:
+            if gx0 < ideal_end < gx1:
+                # Snap left to before glyph if possible, else right after glyph
+                if gx0 > cur + 0.8:
+                    cut = gx0
+                elif gx1 < total_in - 0.5:
+                    cut = min(total_in, max(cur + 0.8, gx1))
+                break
+
+        segments.append((cur, cut))
+        next_start = max(cur + 0.5, cut - overlap_in)
+        # Avoid infinite micro-steps
+        if next_start <= cur + 0.2:
+            next_start = cut
+        cur = next_start
+        if len(segments) > 40:
+            break
+
+    return segments
+
+def polys_to_pdf_cmds(polys, sx, sy, ox_pt, oy_pt, page_h_pt):
+    cmds = []
+    for pts in polys:
+        if len(pts) < 3:
+            continue
+        x0 = ox_pt + float(pts[0, 0]) * sx
+        y0 = page_h_pt - (oy_pt + float(pts[0, 1]) * sy)
+        cmds.append(f"{x0:.2f} {y0:.2f} m")
+        for i in range(1, len(pts)):
+            xi = ox_pt + float(pts[i, 0]) * sx
+            yi = page_h_pt - (oy_pt + float(pts[i, 1]) * sy)
+            cmds.append(f"{xi:.2f} {yi:.2f} l")
+        cmds.append("h")
+    return "\n".join(cmds)
+
+def build_text_vector_pdf(pdf_path, polys, glyph_boxes, src_w, src_h, out_len_in, out_wid_in, usable_w_in, usable_h_in, overlap_in, include_map, cut_safe, meta_label):
+    A4_W_PT, A4_H_PT = 595.28, 841.89
+    PT_PER_IN = 72.0
+    margin_pt = 0.22 * PT_PER_IN
+
+    sx = (out_len_in * PT_PER_IN) / max(src_w, 1.0)
+    sy = (out_wid_in * PT_PER_IN) / max(src_h, 1.0)
+
+    x_intervals = [(x0 / src_w * out_len_in, x1 / src_w * out_len_in) for (x0, _, x1, _) in glyph_boxes]
+    y_intervals = [(y0 / src_h * out_wid_in, y1 / src_h * out_wid_in) for (_, y0, _, y1) in glyph_boxes]
+
+    if cut_safe:
+        col_segs = compute_cut_safe_segments(out_len_in, usable_w_in, overlap_in, x_intervals)
+        row_segs = compute_cut_safe_segments(out_wid_in, usable_h_in, overlap_in, y_intervals)
+    else:
+        step_x = max(0.5, usable_w_in - overlap_in)
+        step_y = max(0.5, usable_h_in - overlap_in)
+        cols = 1 if out_len_in <= usable_w_in else max(1, math.ceil((out_len_in - overlap_in) / step_x))
+        rows = 1 if out_wid_in <= usable_h_in else max(1, math.ceil((out_wid_in - overlap_in) / step_y))
+        col_segs = [(0.0, out_len_in)] if cols == 1 else [(c * step_x, min(out_len_in, c * step_x + usable_w_in)) for c in range(cols)]
+        row_segs = [(0.0, out_wid_in)] if rows == 1 else [(r * step_y, min(out_wid_in, r * step_y + usable_h_in)) for r in range(rows)]
+
+    rows, cols = len(row_segs), len(col_segs)
+    total_sheets = rows * cols
+    total_pages = total_sheets + (1 if include_map else 0)
+    streams = []
+
+    if include_map:
+        s = ["q", "0 0 0 rg"]
+        title = pdf_escape(f"MAP: {out_len_in:.2f}x{out_wid_in:.2f} in | {meta_label} | {rows}x{cols}={total_sheets} A4 | CutSafe={cut_safe}")
+        s.append(f"BT /F1 9 Tf 18 816 Td ({title}) Tj ET")
+
+        box_x, box_y_top = 44.0, 786.0
+        box_w, box_h = A4_W_PT - box_x - 24.0, 695.0
+        aspect = out_len_in / max(out_wid_in, 1e-6)
+        draw_h, draw_w = (box_h, box_h * aspect) if (box_w / box_h) > aspect else (box_w / aspect, box_w)
+        gx0 = box_x + (box_w - draw_w) / 2.0
+        gy_top = box_y_top - (box_h - draw_h) / 2.0
+
+        mini = polys_to_pdf_cmds(polys, draw_w / max(src_w, 1.0), draw_h / max(src_h, 1.0), gx0, A4_H_PT - gy_top, A4_H_PT)
+        if mini:
+            s.append(mini)
+            s.append("f*")
+
+        s.append("0.18 0.42 0.76 RG 0.8 w")
+        for r, (y0, y1) in enumerate(row_segs):
+            for c, (x0, x1) in enumerate(col_segs):
+                rx = gx0 + (x0 / out_len_in) * draw_w
+                rw = ((x1 - x0) / out_len_in) * draw_w
+                ry_top = gy_top - (y0 / out_wid_in) * draw_h
+                rh = ((y1 - y0) / out_wid_in) * draw_h
+                s.append(f"{rx:.2f} {ry_top - rh:.2f} {rw:.2f} {rh:.2f} re S")
+                s.append(f"BT /F1 8 Tf {rx + 3:.2f} {ry_top - 11:.2f} Td (R{r+1}C{c+1}) Tj ET")
+
+        s.append(f"1.5 w 18 32 m {18 + PT_PER_IN:.2f} 32 l S")
+        s.append("BT /F1 9 Tf 96 29 Td (1.00 INCH CHECK - Print at 100% Actual Size) Tj ET")
+        s.append("Q")
+        streams.append("\n".join(s).encode("latin1"))
+
+    sheet_no = 0
+    for r, (y0, y1) in enumerate(row_segs):
+        for c, (x0, x1) in enumerate(col_segs):
+            sheet_no += 1
+            page_num = sheet_no + (1 if include_map else 0)
+            seg_w_in = max(0.1, x1 - x0)
+            seg_h_in = max(0.1, y1 - y0)
+            seg_w_pt, seg_h_pt = seg_w_in * PT_PER_IN, seg_h_in * PT_PER_IN
+
+            ox = margin_pt + (usable_w_in - seg_w_in) * PT_PER_IN / 2.0 if cols == 1 else margin_pt
+            oy = margin_pt + (usable_h_in - seg_h_in) * PT_PER_IN / 2.0 if rows == 1 else margin_pt
+
+            st = ["q"]
+            hdr = pdf_escape(f"Page {page_num}/{total_pages} | R{r+1}-C{c+1} | {seg_w_in:.2f}x{seg_h_in:.2f} in | Total {out_len_in:.2f}x{out_wid_in:.2f} in")
+            st.append(f"BT /F1 9 Tf {margin_pt:.1f} {A4_H_PT - 16:.1f} Td ({hdr}) Tj ET")
+            st.append(f"{ox:.2f} {A4_H_PT - (oy + seg_h_pt):.2f} {seg_w_pt:.2f} {seg_h_pt:.2f} re W n")
+
+            shift_x_pt = ox - x0 * PT_PER_IN
+            shift_y_pt = oy - y0 * PT_PER_IN
+            cmds = polys_to_pdf_cmds(polys, sx, sy, shift_x_pt, shift_y_pt, A4_H_PT)
+            if cmds:
+                st.append("0 0 0 rg")
+                st.append(cmds)
+                st.append("f*")
+            st.append("Q")
+
+            if total_sheets > 1 and not cut_safe:
+                flap_pt = overlap_in * PT_PER_IN
+                top_y_pt, bot_y_pt = A4_H_PT - oy, A4_H_PT - (oy + seg_h_pt)
+                st.append("q 0.45 0.45 0.45 RG 0.8 w [4 3] 0 d")
+                if c < cols - 1:
+                    fx = ox + seg_w_pt - flap_pt
+                    st.append(f"{fx:.2f} {bot_y_pt:.2f} m {fx:.2f} {top_y_pt:.2f} l S")
+                if r < rows - 1:
+                    fy = A4_H_PT - (oy + seg_h_pt - flap_pt)
+                    st.append(f"{ox:.2f} {fy:.2f} m {ox + seg_w_pt:.2f} {fy:.2f} l S")
+                st.append("Q")
+
+            streams.append("\n".join(st).encode("latin1"))
+
+    objects = []
+    catalog_id, pages_id, font_id = 1, 2, 3
+    next_id = 4
+    page_ids, stream_objs = [], []
+    for cs in streams:
+        comp = zlib.compress(cs)
+        content_id, page_id = next_id, next_id + 1
+        next_id += 2
+        page_ids.append(page_id)
+        stream_objs.append((content_id, comp, page_id))
+
+    objects.append((catalog_id, f"<< /Type /Catalog /Pages {pages_id} 0 R >>".encode("latin1")))
+    objects.append((pages_id, f"<< /Type /Pages /Kids [ {' '.join(f'{pid} 0 R' for pid in page_ids)} ] /Count {len(page_ids)} >>".encode("latin1")))
+    objects.append((font_id, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>"))
+    for content_id, comp, page_id in stream_objs:
+        objects.append((content_id, f"<< /Length {len(comp)} /Filter /FlateDecode >>\nstream\n".encode("latin1") + comp + b"\nendstream"))
+        objects.append((page_id, f"<< /Type /Page /Parent {pages_id} 0 R /MediaBox [0 0 {A4_W_PT:.2f} {A4_H_PT:.2f}] /Resources << /Font << /F1 {font_id} 0 R >> >> /Contents {content_id} 0 R >>".encode("latin1")))
+
+    objects.sort(key=lambda x: x[0])
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = {0: 0}
+    for obj_id, body in objects:
+        offsets[obj_id] = len(out)
+        out.extend(f"{obj_id} 0 obj\n".encode("latin1"))
+        out.extend(body)
+        out.extend(b"\nendobj\n")
+    xref_pos = len(out)
+    out.extend(f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode("latin1"))
+    for obj_id in range(1, len(objects) + 1):
+        out.extend(f"{offsets[obj_id]:010d} 00000 n \n".encode("latin1"))
+    out.extend(f"trailer\n<< /Size {len(objects) + 1} /Root {catalog_id} 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("latin1"))
+    with open(pdf_path, "wb") as f:
+        f.write(out)
+    return rows, cols, total_pages
+
+# --- UI ---
+display(HTML("<h3 style='margin:0 0 6px 0;'>rorraxy text-to-vector — free width & cut-safe</h3>"))
+
+txt_area = widgets.Textarea(value="rorraxy", description="Text:", rows=2, layout=widgets.Layout(width="360px"))
+dd_font = widgets.Dropdown(options=list(FONT_FAMILIES.keys()), value="Poppins", description="Font:")
+dd_style = widgets.Dropdown(options=["Normal", "Bold", "Italic", "Bold Italic"], value="Bold", description="Style:")
+w_wght = widgets.FloatSlider(value=0.0, min=-0.25, max=0.35, step=0.05, description="Thin/Bold:", continuous_update=False)
+
+w_len = widgets.FloatText(value=15.0, description="Length (in):", continuous_update=False)
+w_wid = widgets.FloatText(value=6.0, description="Width (in):", continuous_update=False)
+w_lock = widgets.Checkbox(value=False, description="Lock Ratio")
+w_driver = widgets.Dropdown(options=["Length", "Width"], value="Length", description="Drive By:")
+w_cuts = widgets.Checkbox(value=True, description="No-Cut Letters")
+w_map = widgets.Checkbox(value=True, description="Page 1 Map")
+
+w_ovp = widgets.FloatSlider(value=0.35, min=0.15, max=0.60, step=0.05, description="Flap (in):", continuous_update=False)
+w_trk = widgets.FloatSlider(value=0.03, min=-0.05, max=0.25, step=0.01, description="Tracking:", continuous_update=False)
+w_lsp = widgets.FloatSlider(value=1.2, min=0.9, max=1.8, step=0.05, description="Line Gap:", continuous_update=False)
+
+info_lbl = widgets.HTML()
+btn_gen = widgets.Button(description="Generate & Download", button_style="success", icon="download")
+log_out = widgets.Output()
+state = {"ratio": 4.5, "syncing": False}
+
+def sync_dims(change=None):
+    if state["syncing"]:
+        return
+    try:
+        _, _, sw, sh, actual_var, slanted = build_text_paths(
+            txt_area.value, dd_font.value, dd_style.value, w_wght.value, w_lsp.value, w_trk.value
+        )
+        ratio = sw / max(sh, 1.0)
+        state["ratio"] = ratio
+
+        state["syncing"] = True
+        try:
+            if w_lock.value:
+                if change and change.get("owner") is w_wid:
+                    w_driver.value = "Width"
+                elif change and change.get("owner") is w_len:
+                    w_driver.value = "Length"
+
+                if w_driver.value == "Width":
+                    w_len.value = round(max(0.5, float(w_wid.value) * ratio), 2)
+                else:
+                    w_wid.value = round(max(0.5, float(w_len.value) / ratio), 2)
+        finally:
+            state["syncing"] = False
+
+        out_l = max(0.5, float(w_len.value))
+        out_w = max(0.5, float(w_wid.value))
+        usable_w_in, usable_h_in = 8.27 - 0.44, 11.69 - 0.44
+        est_cols = 1 if out_l <= usable_w_in else max(1, math.ceil((out_l - w_ovp.value) / max(0.5, usable_w_in - w_ovp.value)))
+        est_rows = 1 if out_w <= usable_h_in else max(1, math.ceil((out_w - w_ovp.value) / max(0.5, usable_h_in - w_ovp.value)))
+        pages = est_rows * est_cols + (1 if w_map.value else 0)
+        slant_txt = "+Slant" if slanted else ""
+        info_lbl.value = (
+            f"<b>Font:</b> {dd_font.value} ({actual_var}{slant_txt}) | "
+            f"<b>Size:</b> {out_l:.2f}\"×{out_w:.2f}\" | <b>Est Pages:</b> ~{pages} ({est_rows}×{est_cols})"
+        )
+    except Exception as e:
+        info_lbl.value = f"<span style='color:red;'>{e}</span>"
+
+def on_gen(_):
+    with log_out:
+        clear_output(wait=True)
+        polys, gboxes, sw, sh, actual_var, slanted = build_text_paths(
+            txt_area.value, dd_font.value, dd_style.value, w_wght.value, w_lsp.value, w_trk.value
+        )
+        out_l = max(0.5, float(w_len.value))
+        out_w = max(0.5, float(w_wid.value))
+        usable_w_in, usable_h_in = 8.27 - 0.44, 11.69 - 0.44
+
+        out_dir = "rorraxy_text_vector"
+        os.makedirs(out_dir, exist_ok=True)
+        slug = re.sub(r"[^A-Za-z0-9]+", "_", txt_area.value.strip())[:24] or "text"
+        meta_label = f"{dd_font.value} {actual_var}{'+Slant' if slanted else ''}"
+        tmp_pdf = os.path.join(out_dir, "temp_out.pdf")
+
+        rows, cols, total_pages = build_text_vector_pdf(
+            tmp_pdf, polys, gboxes, sw, sh, out_l, out_w,
+            usable_w_in, usable_h_in, w_ovp.value, w_map.value, w_cuts.value, meta_label
+        )
+        pdf_name = f"{slug}_{dd_font.value.replace(' ', '')}_{out_l:.2f}x{out_w:.2f}in_{total_pages}p.pdf"
+        pdf_path = os.path.join(out_dir, pdf_name)
+        os.replace(tmp_pdf, pdf_path)
+
+        zip_path = f"{slug}_{out_l:.2f}x{out_w:.2f}in.zip"
+        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.write(pdf_path, arcname=pdf_name)
+
+        print(f"Done: {zip_path} ({total_pages} pages, {rows}×{cols} sheets)")
+        files.download(zip_path)
+
+for ctrl in (txt_area, dd_font, dd_style, w_wght, w_len, w_wid, w_lock, w_driver, w_map, w_cuts, w_ovp, w_trk, w_lsp):
+    ctrl.observe(sync_dims, names="value")
+btn_gen.on_click(on_gen)
+
+sync_dims()
+display(widgets.VBox([
+    widgets.HBox([txt_area, widgets.VBox([dd_font, dd_style])]),
+    widgets.HBox([w_wght, w_trk, w_lsp]),
+    widgets.HBox([w_len, w_wid, w_lock, w_driver]),
+    widgets.HBox([w_cuts, w_map, w_ovp]),
+    info_lbl,
+    btn_gen,
+    log_out
+]))
