@@ -1,0 +1,358 @@
+import os, json, hashlib, zipfile, subprocess, base64
+import numpy as np
+from PIL import Image
+from google.colab import files
+
+# --- ১. Playwright + Chromium সেটআপ ---
+if not os.path.exists("/root/.cache/ms-playwright"):
+    subprocess.run("pip install -q playwright && playwright install chromium", shell=True, check=True)
+    subprocess.run("playwright install-deps chromium >/dev/null 2>&1", shell=True, check=False)
+
+OUT_DIR = "rorraxy_final_pack"
+os.makedirs(OUT_DIR, exist_ok=True)
+
+# --- ২. লোগো আপলোড (না করলেও ফলব্যাক লোগো দিয়ে চলবে) ---
+print("Optional: Upload your rorraxy logo (PNG/JPG), or skip to use clean fallback:")
+uploaded = files.upload()
+logo_data_uri = ""
+
+if uploaded:
+    logo_name = next(iter(uploaded.keys()))
+    im = Image.open(logo_name).convert("RGBA")
+    arr = np.array(im)
+
+    bg_rgb = arr[0, 0, :3].astype(np.int16)
+    diff = np.abs(arr[:, :, :3].astype(np.int16) - bg_rgb).max(axis=2)
+    arr[diff < 32, 3] = 0
+
+    clean = Image.fromarray(arr)
+    bbox = clean.getbbox()
+    if bbox:
+        clean = clean.crop(bbox)
+    clean_path = os.path.join(OUT_DIR, "logo_clean.png")
+    clean.save(clean_path, "PNG")
+
+    with open(clean_path, "rb") as f:
+        logo_data_uri = "data:image/png;base64," + base64.b64encode(f.read()).decode()
+
+logo_html = (
+    f'<img src="{logo_data_uri}" alt="rorraxy" class="logo-img" />'
+    if logo_data_uri else
+    '<div class="logo-fallback">rorraxy</div>'
+)
+
+# --- ৩. বর্ডারহীন, সফট ও প্রফেশনাল HTML/CSS ---
+HTML = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;600;700;800;900&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  * {{ box-sizing: border-box; margin: 0; padding: 0; border: none; outline: none; box-shadow: none; }}
+  body {{
+    width: 1080px;
+    height: 1350px;
+    background: #06060a;
+    color: #ffffff;
+    font-family: 'Plus Jakarta Sans', sans-serif;
+    overflow: hidden;
+    position: relative;
+    padding: 58px 62px 52px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }}
+  .beam-light {{
+    position: absolute;
+    top: -40px; left: 50%; transform: translateX(-50%);
+    width: 960px; height: 620px;
+    background: radial-gradient(ellipse 52% 68% at 50% 24%,
+      rgba(247, 230, 181, 0.16) 0%,
+      rgba(223, 180, 90, 0.08) 45%,
+      rgba(6, 6, 10, 0) 78%);
+    filter: blur(28px);
+    pointer-events: none;
+  }}
+  .defs-svg {{ position: absolute; width: 0; height: 0; overflow: hidden; }}
+  .header {{
+    position: relative; z-index: 2;
+    display: flex; flex-direction: column; align-items: center; text-align: center;
+  }}
+  .logo-img {{
+    height: 118px; width: auto; object-fit: contain; margin-bottom: 14px;
+    filter: contrast(1.06) brightness(1.04);
+  }}
+  .logo-fallback {{
+    font-family: 'Outfit', sans-serif; font-size: 52px; font-weight: 800; color: #dfb45a; margin-bottom: 12px;
+  }}
+  .shift-text {{
+    font-size: 14.5px; font-weight: 600; letter-spacing: 3.4px; text-transform: uppercase;
+    color: rgba(255, 255, 255, 0.82); margin-bottom: 10px;
+  }}
+  .hiring-svg {{ width: 760px; height: 126px; display: block; margin: 0 auto; }}
+  .hero-sub {{ margin-top: 6px; font-size: 22.5px; font-weight: 400; color: rgba(255, 255, 255, 0.92); }}
+  .hero-sub span {{ color: #ff2a85; font-weight: 600; }}
+  .cards {{
+    position: relative; z-index: 2;
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 22px;
+  }}
+  .card {{
+    background: radial-gradient(circle at 50% 0%, rgba(255, 255, 255, 0.045) 0%, rgba(255, 255, 255, 0.012) 78%);
+    border-radius: 36px; padding: 30px 24px 24px;
+    display: flex; flex-direction: column; justify-content: space-between;
+    height: 392px;
+  }}
+  .card-top {{ display: flex; align-items: center; justify-content: space-between; }}
+  .card-num {{
+    font-family: 'Outfit', sans-serif;
+    font-size: 15px; font-weight: 600; color: rgba(255, 255, 255, 0.48); letter-spacing: 1.8px;
+  }}
+  .role-title {{
+    font-family: 'Outfit', sans-serif;
+    font-size: 32px; font-weight: 700; letter-spacing: -0.4px;
+    margin-top: 16px; color: #ffffff;
+  }}
+  .role-title.op {{ font-size: 25px; white-space: nowrap; }}
+  .role-line {{ margin-top: 10px; font-size: 15.5px; font-weight: 500; line-height: 1.42; color: #ff2a85; }}
+  .graph-wrap {{ width: 100%; height: 148px; display: flex; align-items: flex-end; margin-top: auto; }}
+  .values-row {{ position: relative; z-index: 2; display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; }}
+  .val-pill {{
+    padding: 10px 22px; border-radius: 999px;
+    font-size: 15px; font-weight: 500; color: rgba(255, 255, 255, 0.92);
+    background: rgba(255, 255, 255, 0.032);
+  }}
+  .links {{ position: relative; z-index: 2; display: grid; grid-template-columns: 1fr 1fr; gap: 22px; }}
+  .link-card {{
+    background: radial-gradient(circle at 20% 20%, rgba(255, 255, 255, 0.042) 0%, rgba(255, 255, 255, 0.014) 85%);
+    border-radius: 32px; padding: 26px 30px;
+  }}
+  .link-lbl {{ font-size: 13.5px; font-weight: 600; letter-spacing: 2px; text-transform: uppercase; color: #ff2a85; }}
+  .link-url {{
+    font-family: 'Outfit', sans-serif;
+    font-size: 31px; font-weight: 700; letter-spacing: -0.4px; margin-top: 6px; color: #ffffff;
+  }}
+  .footer {{ position: relative; z-index: 2; display: flex; flex-direction: column; align-items: center; gap: 14px; }}
+  .social-row {{ display: flex; align-items: center; justify-content: center; gap: 30px; }}
+  .core-url {{
+    font-family: 'Outfit', sans-serif;
+    font-size: 17.5px; font-weight: 600; letter-spacing: 3.4px;
+    color: rgba(255, 255, 255, 0.92); text-transform: uppercase;
+  }}
+</style>
+</head>
+<body>
+  <svg class="defs-svg" aria-hidden="true">
+    <defs>
+      <linearGradient id="goldSoftGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stop-color="#f7e6b5"/>
+        <stop offset="52%" stop-color="#dfb45a"/>
+        <stop offset="100%" stop-color="#b68428"/>
+      </linearGradient>
+      <linearGradient id="goldSoftArea" x1="0%" y1="0%" x2="0%" y2="100%">
+        <stop offset="0%" stop-color="#dfb45a" stop-opacity="0.26"/>
+        <stop offset="100%" stop-color="#b68428" stop-opacity="0.0"/>
+      </linearGradient>
+    </defs>
+  </svg>
+
+  <div class="beam-light"></div>
+
+  <div class="header">
+    {logo_html}
+    <div class="shift-text">Two Shifts Operation</div>
+    <svg class="hiring-svg" viewBox="0 0 760 126" xmlns="http://www.w3.org/2000/svg">
+      <text x="50%" y="104" text-anchor="middle" fill="url(#goldSoftGrad)"
+            font-family="Outfit, sans-serif" font-size="112" font-weight="800" letter-spacing="8">
+        HIRING
+      </text>
+    </svg>
+    <p class="hero-sub">Core enterprise roles & <span>Earn From Home</span> affiliate program</p>
+  </div>
+
+  <div class="cards">
+    <div class="card">
+      <div>
+        <div class="card-top">
+          <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="url(#goldSoftGrad)" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/></svg>
+          <span class="card-num">01</span>
+        </div>
+        <div class="role-title">Artisan</div>
+        <div class="role-line">50-Day Training · 3,000 BDT Stipend</div>
+      </div>
+      <div class="graph-wrap">
+        <svg viewBox="0 0 280 142" width="100%" height="142" fill="none">
+          <path d="M8 124 L72 124 L72 94 L138 94 L138 62 L204 62 L204 28 L272 28" stroke="url(#goldSoftGrad)" stroke-width="3.8" stroke-linecap="round" stroke-linejoin="round"/>
+          <circle cx="72" cy="94" r="5" fill="#f7e6b5"/>
+          <circle cx="138" cy="62" r="5" fill="#dfb45a"/>
+          <circle cx="204" cy="28" r="5.5" fill="#f7e6b5"/>
+        </svg>
+      </div>
+    </div>
+
+    <div class="card">
+      <div>
+        <div class="card-top">
+          <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="url(#goldSoftGrad)" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg>
+          <span class="card-num">02</span>
+        </div>
+        <div class="role-title op">Computer Operator</div>
+        <div class="role-line">Basic computer skills required</div>
+      </div>
+      <div class="graph-wrap">
+        <svg viewBox="0 0 280 142" width="100%" height="142" fill="none">
+          <g fill="url(#goldSoftGrad)">
+            <rect x="8" y="96" width="20" height="38" rx="6" fill-opacity="0.35"/>
+            <rect x="44" y="76" width="20" height="58" rx="6" fill-opacity="0.45"/>
+            <rect x="80" y="56" width="20" height="78" rx="6" fill-opacity="0.55"/>
+            <rect x="116" y="82" width="20" height="52" rx="6" fill-opacity="0.42"/>
+            <rect x="152" y="48" width="20" height="86" rx="6" fill-opacity="0.65"/>
+            <rect x="188" y="64" width="20" height="70" rx="6" fill-opacity="0.58"/>
+            <rect x="224" y="36" width="20" height="98" rx="6" fill-opacity="0.78"/>
+            <rect x="256" y="22" width="20" height="112" rx="6" fill-opacity="0.92"/>
+          </g>
+        </svg>
+      </div>
+    </div>
+
+    <div class="card">
+      <div>
+        <div class="card-top">
+          <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="url(#goldSoftGrad)" stroke-width="2"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg>
+          <span class="card-num">03</span>
+        </div>
+        <div class="role-title">Marketing</div>
+        <div class="role-line">Polite, fluent communicator for schools & firms</div>
+      </div>
+      <div class="graph-wrap">
+        <svg viewBox="0 0 280 142" width="100%" height="142" fill="none">
+          <path d="M8 124 C64 118, 96 96, 142 74 C188 52, 224 34, 272 20 L272 134 L8 134 Z" fill="url(#goldSoftArea)"/>
+          <path d="M8 124 C64 118, 96 96, 142 74 C188 52, 224 34, 272 20" stroke="url(#goldSoftGrad)" stroke-width="3.8" stroke-linecap="round"/>
+        </svg>
+      </div>
+    </div>
+  </div>
+
+  <div class="values-row">
+    <div class="val-pill">Honest</div>
+    <div class="val-pill">Sincere</div>
+    <div class="val-pill">Flexible</div>
+    <div class="val-pill">Polite</div>
+    <div class="val-pill">Dedicated</div>
+  </div>
+
+  <div class="links">
+    <div class="link-card">
+      <div class="link-lbl">Job Application</div>
+      <div class="link-url">job.rorraxy.com</div>
+    </div>
+    <div class="link-card">
+      <div class="link-lbl">Earn From Home · Affiliate</div>
+      <div class="link-url">affiliate.rorraxy.com</div>
+    </div>
+  </div>
+
+  <div class="footer">
+    <div class="social-row">
+      <svg width="28" height="28" fill="url(#goldSoftGrad)" viewBox="0 0 24 24"><path d="M14 13.5h2.5l1-4H14v-2c0-1.03 0-2 2-2h1.5V2.14c-.326-.043-1.557-.14-2.857-.14C11.928 2 10 3.657 10 6.7v2.8H7v4h3V22h4v-8.5z"/></svg>
+      <svg width="30" height="30" fill="url(#goldSoftGrad)" viewBox="0 0 24 24"><path d="M21.58 7.19a2.75 2.75 0 0 0-1.94-1.95C17.93 4.78 12 4.78 12 4.78s-5.93 0-7.64.46A2.75 2.75 0 0 0 2.42 7.19 28.8 28.8 0 0 0 2 12a28.8 28.8 0 0 0 .42 4.81 2.75 2.75 0 0 0 1.94 1.95c1.71.46 7.64.46 7.64.46s5.93 0 7.64-.46a2.75 2.75 0 0 0 1.94-1.95A28.8 28.8 0 0 0 22 12a28.8 28.8 0 0 0-.42-4.81zM10 15V9l5.2 3-5.2 3z"/></svg>
+      <svg width="28" height="28" fill="none" stroke="url(#goldSoftGrad)" stroke-width="2.1" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1.2" fill="url(#goldSoftGrad)"/></svg>
+      <svg width="28" height="28" fill="url(#goldSoftGrad)" viewBox="0 0 24 24"><path d="M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 0 1-5.2 1.74 2.89 2.89 0 0 1 2.31-4.64 2.93 2.93 0 0 1 .88.13V9.4a6.84 6.84 0 0 0-1-.05A6.33 6.33 0 0 0 5 20.1a6.34 6.34 0 0 0 10.86-4.43v-7a8.16 8.16 0 0 0 4.77 1.52v-3.4a4.85 4.85 0 0 1-1-.1z"/></svg>
+      <svg width="28" height="28" fill="url(#goldSoftGrad)" viewBox="0 0 24 24"><path d="M6.94 8.5H3.56V19.5h3.38V8.5zM5.25 3.5a1.97 1.97 0 1 0 0 3.94 1.97 1.97 0 0 0 0-3.94zM20.44 13.02c0-2.77-1.48-4.06-3.45-4.06-1.59 0-2.3.87-2.7 1.49V8.5h-3.38c.04.96 0 11 0 11h3.38v-6.14c0-.33.02-.66.12-.9.27-.66.88-1.35 1.9-1.35 1.34 0 1.88 1.02 1.88 2.52V19.5h3.38l.13-6.48z"/></svg>
+    </div>
+    <div class="core-url">rorraxy.com</div>
+  </div>
+</body>
+</html>
+"""
+
+# --- ৪. রেন্ডারিং (PNG) + WebP + SEO + SHA-256 ---
+async def render_and_pack():
+    from playwright.async_api import async_playwright
+    html_path = os.path.join(OUT_DIR, "poster_en.html")
+    with open(html_path, "w", encoding="utf-8") as f:
+        f.write(HTML)
+
+    png_files = []
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(
+            headless=True,
+            args=["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"]
+        )
+        page = await browser.new_page(viewport={"width": 1080, "height": 1350}, device_scale_factor=2)
+        await page.goto("file://" + os.path.abspath(html_path), wait_until="load")
+        await page.wait_for_timeout(600)
+
+        p_4x5 = os.path.join(OUT_DIR, "rorraxy-hiring-4x5-en.png")
+        await page.screenshot(path=p_4x5)
+        png_files.append(p_4x5)
+
+        await page.set_viewport_size({"width": 1080, "height": 1080})
+        await page.evaluate("document.body.style.height='1080px'; document.body.style.padding='42px 52px';")
+        p_1x1 = os.path.join(OUT_DIR, "rorraxy-hiring-1x1-en.png")
+        await page.screenshot(path=p_1x1)
+        png_files.append(p_1x1)
+
+        await browser.close()
+
+    seo_presets = {
+        "rorraxy-hiring-4x5-en.png": {
+            "title_en": "rorraxy Hiring Poster (4:5) - Artisan, Computer Operator, Marketing & Affiliate",
+            "title_bn": "rorraxy নিয়োগ পোস্টার (৪:৫) - কারিগর, কম্পিউটার অপারেটর, মার্কেটিং ও অ্যাফিলিয়েট",
+            "alt_en": "rorraxy hiring poster featuring Artisan (50-day training, 3,000 BDT stipend), Computer Operator, Marketing, job.rorraxy.com, and affiliate.rorraxy.com",
+            "alt_bn": "rorraxy নিয়োগ পোস্টার: আর্টিসান (৫০ দিনের ট্রেনিং ও ৩,০০০ টাকা সম্মানি), কম্পিউটার অপারেটর, মার্কেটিং ও rorraxy লিংক",
+            "canonical_url": "https://job.rorraxy.com/"
+        },
+        "rorraxy-hiring-1x1-en.png": {
+            "title_en": "rorraxy Hiring Poster (1:1) - Two Shifts Operation & Affiliate",
+            "title_bn": "rorraxy নিয়োগ পোস্টার (১:১) - টু শিফট অপারেশন ও অ্যাফিলিয়েট",
+            "alt_en": "Square rorraxy hiring poster with soft golden gradient icons, core roles, values, and rorraxy.com",
+            "alt_bn": "স্কয়ার rorraxy নিয়োগ পোস্টার: সফট গোল্ডেন আইকন, মূল পদ, গুণাবলি ও rorraxy.com",
+            "canonical_url": "https://affiliate.rorraxy.com/"
+        }
+    }
+
+    manifest = {
+        "brand": "rorraxy",
+        "domains": ["rorraxy.com", "job.rorraxy.com", "affiliate.rorraxy.com"],
+        "assets": []
+    }
+    webp_files = []
+
+    for png_path in png_files:
+        fname = os.path.basename(png_path)
+        slug = os.path.splitext(fname)[0]
+        webp_path = os.path.join(OUT_DIR, f"{slug}.webp")
+
+        im = Image.open(png_path).convert("RGB")
+        im.save(webp_path, "WEBP", quality=88, method=6)
+        webp_files.append(webp_path)
+
+        png_hash = hashlib.sha256(open(png_path, "rb").read()).hexdigest()
+        webp_hash = hashlib.sha256(open(webp_path, "rb").read()).hexdigest()
+
+        manifest["assets"].append({
+            "png_file": fname,
+            "webp_file": os.path.basename(webp_path),
+            "png_bytes": os.path.getsize(png_path),
+            "webp_bytes": os.path.getsize(webp_path),
+            "dimensions": {"width": im.width, "height": im.height},
+            "sha256_png": png_hash,
+            "sha256_webp": webp_hash,
+            **seo_presets[fname]
+        })
+
+    manifest_path = os.path.join(OUT_DIR, "seo_metadata.json")
+    with open(manifest_path, "w", encoding="utf-8") as f:
+        json.dump(manifest, f, ensure_ascii=False, indent=2)
+
+    zip_path = "rorraxy_hiring_png_webp_seo.zip"
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+        for p in png_files + webp_files:
+            zf.write(p, arcname=os.path.basename(p))
+        zf.write(manifest_path, arcname="seo_metadata.json")
+
+    return zip_path
+
+zip_file = await render_and_pack()
+print("Ready:", zip_file)
+files.download(zip_file)
